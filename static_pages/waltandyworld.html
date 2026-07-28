@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WALTANDYWORLD</title>
+<link rel="icon" type="image/png" href="/logo.png">
+<link rel="apple-touch-icon" href="/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@300;400;500;600;700;800&family=Rajdhani:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --void: #07070a;
+    --bone: #f0eee9;
+    --mist: #9b9aa6;
+    --red: #ee1313;
+    --heading: 'Bebas Neue', Impact, 'Arial Black', sans-serif;
+    --display: 'Rajdhani', sans-serif;
+    --body: 'Inter', sans-serif;
+    --mono: 'JetBrains Mono', monospace;
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { background: var(--void); color-scheme: dark; }
+  body {
+    min-height: 100vh;
+    background:
+      radial-gradient(circle at 50% 0%, rgba(238,19,19,0.12), transparent 50%),
+      radial-gradient(circle at 10% -5%, rgba(238,19,19,0.08), transparent 30%),
+      linear-gradient(180deg, #0d0d10 0%, var(--void) 48%, #050507 100%);
+    color: var(--bone);
+    font-family: var(--body);
+    -webkit-font-smoothing: antialiased;
+    display: flex;
+    flex-direction: column;
+  }
+  main.hero-section {
+    position: relative;
+    flex: 1;
+    min-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: clamp(72px, 12vh, 96px) clamp(16px, 4vw, 32px) clamp(40px, 6vh, 56px);
+    overflow: hidden;
+  }
+  .hero-glow {
+    position: absolute;
+    top: 33%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: min(600px, 92vw);
+    height: min(600px, 92vw);
+    background: rgba(238, 19, 19, 0.1);
+    border-radius: 50%;
+    filter: blur(120px);
+    pointer-events: none;
+  }
+  .hero-inner { position: relative; z-index: 1; max-width: 56rem; width: 100%; margin: 0 auto; }
+  .hero-logo { width: clamp(120px, 16vw, 190px); margin: 0 auto 8px; display: block; filter: drop-shadow(0 0 40px rgba(238,19,19,0.25)); }
+  .hero-title {
+    font-family: var(--heading);
+    font-size: 6rem;
+    line-height: 1;
+    letter-spacing: 0.1em;
+    color: #fff;
+    margin-bottom: 1rem;
+  }
+  .hero-title .accent { color: var(--red); }
+  .hero-sub {
+    color: hsl(0, 0%, 50%);
+    font-size: 1.25rem;
+    line-height: 1.6;
+    max-width: 36rem;
+    margin: 0 auto 2.5rem;
+    font-family: var(--display);
+  }
+  @media (min-width: 768px) {
+    .hero-title { font-size: min(16rem, 18vw); }
+    .hero-sub { font-size: 1.5rem; }
+  }
+
+  .social-label { font-family: var(--mono); font-size: 11px; letter-spacing: .2em; color: rgba(255,255,255,0.5); text-transform: uppercase; margin-bottom: 14px; }
+  .social-row { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+  .social-card {
+    display: flex; align-items: center; gap: 12px;
+    padding: 14px 22px; border-radius: 14px;
+    border: 1px solid rgba(255,255,255,0.1);
+    background: rgba(255,255,255,0.03);
+    text-decoration: none; color: var(--bone);
+    transition: transform .15s, border-color .15s, box-shadow .15s;
+  }
+  .social-card .sc-icon { width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center; justify-content: center; border: 1px solid; }
+  .social-card .sc-icon img { width: 18px; height: 18px; }
+  .social-card .sc-text { display: flex; flex-direction: column; align-items: flex-start; }
+  .sc-name { font-family: var(--display); font-weight: 700; font-size: 15px; }
+  .sc-sub { font-family: var(--mono); font-size: 11px; color: var(--mist); }
+  .sc-arrow { margin-left: 6px; color: var(--mist); transition: color .15s, transform .15s; }
+  .social-card:hover .sc-arrow { color: var(--bone); transform: translate(2px,-2px); }
+  .social-card.kick .sc-icon { background: rgba(83,252,24,0.09); border-color: rgba(83,252,24,0.18); }
+  .social-card.kick:hover { transform: translateY(-2px); border-color: rgba(83,252,24,0.35); box-shadow: 0 8px 28px rgba(83,252,24,0.07); }
+  .social-card.x .sc-icon { background: rgba(255,255,255,0.06); border-color: rgba(255,255,255,0.16); }
+  .social-card.x:hover { transform: translateY(-2px); border-color: rgba(255,255,255,0.3); }
+
+  footer.site-footer {
+    border-top: 1px solid rgba(255,255,255,0.05);
+    background: #000;
+    padding: 24px clamp(24px,5vw,56px);
+    text-align: center;
+  }
+  .footer-copy { font-family: var(--mono); font-size: 10px; color: rgba(255,255,255,0.55); letter-spacing: .04em; line-height: 1.8; margin-bottom: 14px; }
+  .footer-links { display: flex; gap: 22px; justify-content: center; flex-wrap: wrap; }
+  .footer-social-link { display: flex; align-items: center; gap: 8px; font-family: var(--body); font-size: 13px; font-weight: 500; color: rgba(255,255,255,0.72); text-decoration: none; transition: color .14s; }
+  .footer-social-link:hover { color: #fff; }
+  .footer-social-link img { width: 15px; height: 15px; opacity: .85; }
+
+  @media (max-width: 600px) {
+    .social-row { flex-direction: column; align-items: center; }
+    .social-card { width: 100%; max-width: 320px; justify-content: flex-start; }
+  }
+</style>
+</head>
+<body>
+
+<main class="hero-section">
+  <div class="hero-glow" aria-hidden="true"></div>
+  <div class="hero-inner">
+    <img class="hero-logo" src="/logo.png" alt="WAWD">
+    <h1 class="hero-title">WALT<span class="accent">ANDY</span><br>WORLD</h1>
+    <div>
+      <div class="social-label">Social Links</div>
+      <div class="social-row">
+        <a class="social-card kick" href="https://kick.com/waltandyworld" target="_blank" rel="noopener noreferrer" aria-label="Kick">
+          <span class="sc-icon"><img src="https://cdn.simpleicons.org/kick/53FC18" alt="Kick"></span>
+          <span class="sc-text"><span class="sc-name">Kick</span><span class="sc-sub">kick.com/waltandyworld</span></span>
+          <span class="sc-arrow">↗</span>
+        </a>
+        <a class="social-card x" href="https://x.com/HashtagAndyThom" target="_blank" rel="noopener noreferrer" aria-label="X">
+          <span class="sc-icon"><img src="https://cdn.simpleicons.org/x/f0eee9" alt="X"></span>
+          <span class="sc-text"><span class="sc-name">X</span><span class="sc-sub">@HashtagAndyThom</span></span>
+          <span class="sc-arrow">↗</span>
+        </a>
+      </div>
+    </div>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="footer-copy">© 2026 WALTANDYWORLD. All Rights Reserved.<br>No Discord for now. Might do some raw streams on Kick — follow on X to get notified.</div>
+  <div class="footer-links">
+    <a class="footer-social-link" href="https://kick.com/waltandyworld" target="_blank" rel="noopener noreferrer"><img src="https://cdn.simpleicons.org/kick/9b9aa6" alt="">Kick</a>
+    <a class="footer-social-link" href="https://x.com/HashtagAndyThom" target="_blank" rel="noopener noreferrer"><img src="https://cdn.simpleicons.org/x/9b9aa6" alt="">X</a>
+  </div>
+</footer>
+
+</body>
+</html>

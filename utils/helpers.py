@@ -1,12 +1,76 @@
 import asyncio
-import sqlite3
+import logging
+from contextlib import contextmanager
+from typing import Iterator
 
-import aiohttp
 import discord
 
-from utils.config import OWNER_ROLE, ADMIN_ROLE, MANAGER_ROLE, MOD_ROLE, ADMIN_USER_IDS, FOOTER_TEXT
+from utils.config import ADMIN_USER_IDS, FOOTER_TEXT, GUILD_ID, MOD_ROLES
+from utils.db import Database, run_db_query
 
-ROLE_HIERARCHY = [OWNER_ROLE, ADMIN_ROLE, MANAGER_ROLE, MOD_ROLE]
+__all__ = [
+    "Database",
+    "run_db_query",
+    "log",
+    "setup_logging",
+    "quiet",
+    "in_home_guild",
+    "home_guild",
+    "is_mod_member",
+    "is_mod_interaction",
+    "make_embed",
+    "auto_delete",
+    "ephemeral_send",
+    "resolve_channel",
+    "resolve_message",
+    "resolve_user_name",
+]
+
+AUTO_DELETE_DELAY = 15
+EPHEMERAL_DELAY   = 7
+
+log = logging.getLogger("bearbot")
+
+
+def setup_logging(level: int = logging.INFO) -> None:
+    logging.basicConfig(level=level, format="%(message)s")
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    logging.getLogger("waitress").setLevel(logging.WARNING)
+
+
+@contextmanager
+def quiet(action: str = "") -> Iterator[None]:
+    try:
+        yield
+    except Exception as error:
+        if action:
+            log.debug(f"{action} failed: {error}")
+
+
+def in_home_guild(source) -> bool:
+    if source is None:
+        return False
+    guild_id = getattr(source, "guild_id", None)
+    if guild_id is None:
+        guild = getattr(source, "guild", source)
+        guild_id = getattr(guild, "id", None)
+    return guild_id == GUILD_ID
+
+
+def home_guild(bot: discord.Client) -> discord.Guild | None:
+    return bot.get_guild(GUILD_ID)
+
+
+def is_mod_member(member: discord.Member) -> bool:
+    if member.guild_permissions.administrator:
+        return True
+    if member.id in ADMIN_USER_IDS:
+        return True
+    return bool({role.id for role in member.roles} & set(MOD_ROLES))
+
+
+def is_mod_interaction(interaction: discord.Interaction) -> bool:
+    return isinstance(interaction.user, discord.Member) and is_mod_member(interaction.user)
 
 
 def make_embed(**kwargs) -> discord.Embed:
@@ -15,104 +79,39 @@ def make_embed(**kwargs) -> discord.Embed:
     return embed
 
 
-def is_mod_member(member: discord.Member) -> bool:
-    if member.guild_permissions.administrator:
-        return True
-    if member.id in ADMIN_USER_IDS:
-        return True
-    role_ids = {r.id for r in member.roles}
-    return bool(role_ids & set(ROLE_HIERARCHY))
-
-
-def is_mod_interaction(interaction: discord.Interaction) -> bool:
-    if not isinstance(interaction.user, discord.Member):
-        return False
-    return is_mod_member(interaction.user)
-
-
-async def auto_delete(msg: discord.Message, delay: int = 15) -> None:
+async def auto_delete(message: discord.Message, delay: int = AUTO_DELETE_DELAY) -> None:
     await asyncio.sleep(delay)
-    try:
-        await msg.delete()
-    except Exception:
-        pass
+    with quiet("auto delete"):
+        await message.delete()
 
 
-async def open_dm_channel(bot_token: str | None, user_id: int) -> int:
-    headers = {"Authorization": f"Bot {bot_token}", "Content-Type": "application/json"}
-    async with aiohttp.ClientSession() as session:
-        async with session.post(
-            "https://discord.com/api/v10/users/@me/channels",
-            headers=headers,
-            json={"recipient_id": str(user_id)},
-        ) as resp:
-            data = await resp.json()
-            return int(data["id"])
+async def ephemeral_send(
+    interaction: discord.Interaction, content: str, delay: int = EPHEMERAL_DELAY
+) -> None:
+    with quiet("ephemeral send"):
+        if interaction.response.is_done():
+            message = await interaction.followup.send(content, ephemeral=True)
+        else:
+            await interaction.response.send_message(content, ephemeral=True)
+            message = await interaction.original_response()
+        if delay and message is not None:
+            await asyncio.sleep(delay)
+            with quiet("ephemeral cleanup"):
+                await message.delete()
 
 
-async def send_components_v2(bot_token: str | None, channel_id: int, payload: dict) -> dict:
-    url     = f"https://discord.com/api/v10/channels/{channel_id}/messages"
-    headers = {"Authorization": f"Bot {bot_token}", "Content-Type": "application/json"}
-    async with aiohttp.ClientSession() as session:
-        async with session.post(url, headers=headers, json=payload) as resp:
-            data = await resp.json()
-            if resp.status not in (200, 201):
-                print(f"Components V2 error {resp.status}: {data}")
-            return data
+async def resolve_channel(bot: discord.Client, channel_id: int):
+    return bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
 
 
-async def send_dm_v2(bot_token: str | None, user_id: int, payload: dict) -> None:
-    try:
-        dm_channel_id = await open_dm_channel(bot_token, user_id)
-        await send_components_v2(bot_token, dm_channel_id, payload)
-    except Exception:
-        pass
+async def resolve_message(bot: discord.Client, channel_id: int, message_id: int) -> discord.Message:
+    channel = await resolve_channel(bot, channel_id)
+    return await channel.fetch_message(message_id)  # type: ignore[union-attr]
 
 
-def v2_payload(*components: dict, flags: int = 32768) -> dict:
-    return {"components": [{"type": 17, "components": list(components)}], "flags": flags}
-
-
-def v2_text(content: str) -> dict:
-    return {"type": 10, "content": content}
-
-
-def v2_divider(spacing: int = 1) -> dict:
-    return {"type": 14, "divider": True, "spacing": spacing}
-
-
-def v2_no_divider(spacing: int = 1) -> dict:
-    return {"type": 14, "divider": False, "spacing": spacing}
-
-
-def v2_button_row(*buttons: dict) -> dict:
-    return {"type": 1, "components": list(buttons)}
-
-
-def v2_button(label: str, custom_id: str, style: int = 2, emoji: str | None = None) -> dict:
-    button: dict = {"type": 2, "style": style, "label": label, "custom_id": custom_id}
-    if emoji:
-        button["emoji"] = {"name": emoji}
-    return button
-
-
-def v2_link_button(label: str, url: str) -> dict:
-    return {"type": 2, "style": 5, "label": label, "url": url}
-
-
-def v2_footer() -> dict:
-    return v2_text(FOOTER_TEXT)
-
-
-async def run_db_query(db_path: str, query: str, params: tuple = (), fetch: str = "none") -> object:
-    def _ex() -> object:
-        with sqlite3.connect(db_path, timeout=20) as conn:
-            conn.isolation_level = None
-            cur = conn.cursor()
-            cur.execute(query, params)
-            if fetch == "one":
-                return cur.fetchone()
-            if fetch == "all":
-                return cur.fetchall()
-            return None
-    return await asyncio.to_thread(_ex)
+async def resolve_user_name(bot: discord.Client, user_id: int) -> str:
+    user = bot.get_user(user_id)
+    if user is None:
+        with quiet("fetch user"):
+            user = await bot.fetch_user(user_id)
+    return user.name if user else f"Unknown ({user_id})"

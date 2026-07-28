@@ -1,99 +1,149 @@
-import io
-import json
-import re
-import base64
-import sqlite3
-import aiohttp
 import asyncio
+import base64
+import binascii
+import hashlib
+import html
+import io
 import os
+import re
 from datetime import datetime, timezone
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils.config import (
-    DATA_DIR, APP_BASE_URL,
-    TICKET_LOGS     as LOG_CHANNEL_ID,
-    SUPPORT_CHANNEL as PANEL_CHANNEL_ID,
-    TICKET_CATEGORY as TICKET_CATEGORY_ID,
-    MOD_ROLES       as MOD_ROLE_IDS,
-    OWNER_ROLE      as OWNER_ROLE_ID,
-    VERIFIED_ROLE   as REQUIRED_ROLE_ID,
-    FOOTER_TEXT,
-)
-from utils.secrets import UPLOAD_SECRET
-from utils.helpers import (
+from utils.components import (
+    STYLE_DANGER,
+    STYLE_PRIMARY,
+    STYLE_SECONDARY,
+    components_to_text,
     send_components_v2,
     send_dm_v2,
+    v2_button,
+    v2_button_row,
+    v2_divider,
+    v2_footer,
+    v2_link_button,
     v2_payload,
     v2_text,
-    v2_divider,
-    v2_button_row,
-    v2_button,
-    v2_link_button,
-    v2_footer,
-    run_db_query,
+)
+from utils.config import (
+    APP_BASE_URL,
+    DATA_DIR,
+    FOOTER_TEXT,
+    MOD_ROLES as MOD_ROLE_IDS,
+    OWNER_ROLE as OWNER_ROLE_ID,
+    SUPPORT_CHANNEL as PANEL_CHANNEL_ID,
+    TICKET_CATEGORY as TICKET_CATEGORY_ID,
+    TICKET_LOGS as LOG_CHANNEL_ID,
+    VERIFIED_ROLE as REQUIRED_ROLE_ID,
+)
+from utils.helpers import (
+    Database,
+    in_home_guild,
     is_mod_interaction,
     is_mod_member,
+    log,
+    quiet,
+    run_db_query,
+)
+from utils.secrets import UPLOAD_SECRET
+
+DB_PATH               = os.path.join(DATA_DIR, "tickets.db")
+MEDIA_DIR             = os.path.join(DATA_DIR, "media")
+TRANSCRIPT_UPLOAD_URL = f"{APP_BASE_URL}/transcript/upload"
+
+MAX_MEDIA_BYTES = 8 * 1024 * 1024
+CONFIRM_TIMEOUT = 120
+MIME_TYPES      = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+                   "gif": "image/gif", "webp": "image/webp"}
+MEDIA_EXTS      = {"image/png": "png", "image/jpeg": "jpg",
+                   "image/gif": "gif", "image/webp": "webp"}
+DATA_URI        = re.compile(r"^data:([^;]+);base64,(.*)$", re.DOTALL)
+
+db = Database(DB_PATH)
+
+SCHEMA = (
+    """
+        CREATE TABLE IF NOT EXISTS active_tickets (
+            channel_id  INTEGER PRIMARY KEY,
+            user_id     INTEGER,
+            guild_id    INTEGER,
+            opened_at   INTEGER
+        )
+    """,
+    """
+        CREATE TABLE IF NOT EXISTS ticket_attachment_map (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            channel_id    INTEGER,
+            message_id    INTEGER,
+            filename      TEXT,
+            permanent_url TEXT
+        )
+    """,
+    """
+        CREATE TABLE IF NOT EXISTS ticket_logs (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id        INTEGER,
+            guild_id       INTEGER,
+            channel_name   TEXT,
+            opened_at      INTEGER,
+            closed_by      TEXT,
+            reason         TEXT,
+            closed_at      INTEGER,
+            transcript     TEXT,
+            transcript_url TEXT
+        )
+    """,
+    """
+        CREATE TABLE IF NOT EXISTS ticket_messages (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            channel_id    INTEGER,
+            message_id    INTEGER,
+            author_id     INTEGER,
+            author_name   TEXT,
+            author_avatar TEXT,
+            content       TEXT,
+            is_v2         INTEGER DEFAULT 0,
+            sent_at       INTEGER
+        )
+    """,
 )
 
-DB_PATH      = os.path.join(DATA_DIR, "tickets.db")
-TRANSCRIPT_UPLOAD_URL = f"{APP_BASE_URL}/transcript/upload"
+
+def migrate_inline_media() -> None:
+    rows = db.fetch_all_sync(
+        "SELECT id, permanent_url FROM ticket_attachment_map WHERE permanent_url LIKE 'data:%'"
+    )
+    if not rows:
+        return
+    moved = 0
+    for row_id, encoded in rows:
+        match = DATA_URI.match(encoded or "")
+        if not match:
+            continue
+        try:
+            payload = base64.b64decode(match.group(2), validate=True)
+        except (ValueError, binascii.Error):
+            continue
+        replacement = store_media(match.group(1), payload)
+        if not replacement:
+            continue
+        db.execute_sync(
+            "UPDATE ticket_attachment_map SET permanent_url=? WHERE id=?", (replacement, row_id)
+        )
+        moved += 1
+    if moved:
+        db.execute_sync("VACUUM")
+        log.info(f"[media] ✔ migrated {moved} inline attachment(s) out of the database")
 
 
 def init_db() -> None:
-    with sqlite3.connect(DB_PATH) as conn:
-        cur = conn.cursor()
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS active_tickets (
-                channel_id  INTEGER PRIMARY KEY,
-                user_id     INTEGER,
-                guild_id    INTEGER,
-                opened_at   INTEGER
-            )
-        """)
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS ticket_attachment_map (
-                id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                channel_id    INTEGER,
-                message_id    INTEGER,
-                filename      TEXT,
-                permanent_url TEXT
-            )
-        """)
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS ticket_logs (
-                id             INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id        INTEGER,
-                guild_id       INTEGER,
-                channel_name   TEXT,
-                opened_at      INTEGER,
-                closed_by      TEXT,
-                reason         TEXT,
-                closed_at      INTEGER,
-                transcript     TEXT,
-                transcript_url TEXT
-            )
-        """)
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS ticket_messages (
-                id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                channel_id    INTEGER,
-                message_id    INTEGER,
-                author_id     INTEGER,
-                author_name   TEXT,
-                author_avatar TEXT,
-                content       TEXT,
-                is_v2         INTEGER DEFAULT 0,
-                sent_at       INTEGER
-            )
-        """)
-        try:
-            conn.execute("ALTER TABLE ticket_logs ADD COLUMN transcript_url TEXT")
-        except sqlite3.OperationalError:
-            pass
-        conn.commit()
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    db.setup(*SCHEMA)
+    db.migrate("ticket_logs", (("transcript_url", "TEXT"),))
+    migrate_inline_media()
 
 
 async def run_query(query: str, params: tuple = (), fetch: str = "none") -> object:
@@ -114,58 +164,151 @@ async def save_message_to_db(
 
 
 async def send_and_log_v2(bot_token: str | None, channel_id: int, payload: dict, bot_user: discord.ClientUser) -> None:
-    headers = {"Authorization": f"Bot {bot_token}", "Content-Type": "application/json"}
-    async with aiohttp.ClientSession() as session:
-        async with session.post(
-            f"https://discord.com/api/v10/channels/{channel_id}/messages",
-            headers=headers,
-            data=json.dumps(payload),
-        ) as resp:
-            resp_data = await resp.json()
+    resp_data = await send_components_v2(bot_token, channel_id, payload)
 
-    msg_id     = int(resp_data.get("id", 0))
+    msg_id     = int(resp_data.get("id") or 0)
     sent_ts    = int(datetime.now(timezone.utc).timestamp())
     avatar_url = str(bot_user.display_avatar.url) if bot_user.display_avatar else ""
 
-    def _extract(components: list) -> str:
-        parts = []
-        for comp in components:
-            t = comp.get("type")
-            if t == 17:
-                parts.append(_extract(comp.get("components", [])))
-            elif t == 10:
-                txt = comp.get("content", "").strip()
-                if txt:
-                    parts.append(txt)
-            elif t == 14:
-                parts.append("---")
-        return "\n".join(p for p in parts if p)
-
-    text = _extract(payload.get("components", []))
+    text = components_to_text(payload.get("components", []))
     if text and msg_id:
         await save_message_to_db(channel_id, msg_id, bot_user.id, bot_user.display_name, avatar_url, text, True, sent_ts)
 
 
-async def fetch_as_base64(url: str) -> tuple[str, str] | None:
-    MIME_MAP = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
+ATTACHMENT_INSERT = (
+    "INSERT INTO ticket_attachment_map (channel_id, message_id, filename, permanent_url) "
+    "VALUES (?,?,?,?)"
+)
+INLINE_IMAGE_EXTS = ("png", "jpg", "jpeg", "gif", "webp")
+EMOJI_PATTERN     = re.compile(r"<(a?):(\w+):(\d+)>")
+URL_PATTERN       = re.compile(r"https?://[^\s\x00]+")
+MARK              = "\x00"
+GIF_HOSTS         = ("tenor.com/", "giphy.com/")
+SUPPRESS_EMBED_FLAG = 1 << 15
+
+
+async def save_attachment(
+    channel_id: int, message_id: int, filename: str, permanent_url: str
+) -> None:
+    await run_query(ATTACHMENT_INSERT, (channel_id, message_id, filename, permanent_url))
+
+
+def store_media(mime: str, data: bytes) -> str | None:
+    if not data or len(data) > MAX_MEDIA_BYTES:
+        return None
+    name = f"{hashlib.sha256(data).hexdigest()}.{MEDIA_EXTS.get(mime, 'png')}"
+    path = os.path.join(MEDIA_DIR, name)
+    if not os.path.exists(path):
+        os.makedirs(MEDIA_DIR, exist_ok=True)
+        temporary = f"{path}.{os.getpid()}.part"
+        with open(temporary, "wb") as handle:
+            handle.write(data)
+        os.replace(temporary, path)
+    return f"{APP_BASE_URL}/media/{name}"
+
+
+async def as_permanent(url: str) -> str:
+    fetched = await fetch_media(url)
+    if not fetched:
+        return url
+    return store_media(*fetched) or url
+
+
+def file_extension(filename: str) -> str:
+    return filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+
+
+def replace_emoji_tokens(raw: str) -> tuple[str, list[tuple[str, str, str]]]:
+    index: list[tuple[str, str, str]] = []
+
+    def substitute(match: re.Match) -> str:
+        animated = match.group(1) == "a"
+        position = len(index)
+        index.append((match.group(2), "gif" if animated else "webp", match.group(3)))
+        return f"[[EMOJI:{position}]]"
+
+    return EMOJI_PATTERN.sub(substitute, raw), index
+
+
+def strip_suppressed_urls(content: str, suppressed: set[str]) -> str:
+    def substitute(match: re.Match) -> str:
+        url = match.group(0)
+        if any(host in url.lower() for host in GIF_HOSTS):
+            return ""
+        if url.strip() in suppressed:
+            return ""
+        return url
+
+    return URL_PATTERN.sub(substitute, content).strip()
+
+
+async def fetch_media(url: str) -> tuple[str, bytes] | None:
     ext  = url.split("?")[0].rsplit(".", 1)[-1].lower() if "." in url else ""
-    mime = MIME_MAP.get(ext, "image/png")
+    mime = MIME_TYPES.get(ext, "image/png")
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+            async with session.get(url) as resp:
                 if resp.status != 200:
                     return None
-                data = await resp.read()
-        return mime, base64.b64encode(data).decode("utf-8")
+                if (resp.content_length or 0) > MAX_MEDIA_BYTES:
+                    log.warning(f"[media] skipped oversized asset ({resp.content_length} bytes): {url[:80]}")
+                    return None
+                data = await resp.content.read(MAX_MEDIA_BYTES + 1)
+        if len(data) > MAX_MEDIA_BYTES:
+            log.warning(f"[media] skipped oversized asset: {url[:80]}")
+            return None
+        return mime, data
     except Exception:
         return None
 
 
+def staff_overwrite() -> discord.PermissionOverwrite:
+    return discord.PermissionOverwrite(
+        read_messages=True, send_messages=True, attach_files=True,
+        read_message_history=True, add_reactions=True, manage_messages=True,
+    )
+
+
+def build_ticket_overwrites(guild: discord.Guild, opener: discord.abc.User) -> dict:
+    overwrites: dict = {
+        guild.default_role: discord.PermissionOverwrite(read_messages=False),
+        opener: discord.PermissionOverwrite(
+            read_messages=True, send_messages=True, attach_files=True,
+            read_message_history=True, add_reactions=True,
+        ),
+        guild.me: discord.PermissionOverwrite(
+            read_messages=True, send_messages=True, manage_channels=True,
+            manage_messages=True, attach_files=True, read_message_history=True,
+        ),
+    }
+    for role_id in (*MOD_ROLE_IDS, OWNER_ROLE_ID):
+        role = guild.get_role(role_id)
+        if role:
+            overwrites[role] = staff_overwrite()
+    return overwrites
+
+
+_create_lock = asyncio.Lock()
+
+
+def invoked_command(content: str, prefixes: tuple[str, ...]) -> str:
+    for prefix in prefixes:
+        if prefix and content.startswith(prefix):
+            rest = content[len(prefix):].strip()
+            return rest.split()[0].lower() if rest else ""
+    return ""
+
+
+def ticket_channel_name(user: discord.abc.User) -> str:
+    base = re.sub(r"[^a-zA-Z0-9-]+", "-", user.name).strip("-").lower()
+    return f"ticket-{base or user.id}"[:100]
+
+
 def _ticket_controls_raw() -> list[dict]:
     return [
-        v2_button("Close Ticket", "ticket_close_btn", 4, "🗑️"),
-        v2_button("Add User", "ticket_add_btn", 1, "➕"),
-        v2_button("Remove User", "ticket_remove_btn", 2, "➖"),
+        v2_button("Close Ticket", "ticket_close_btn", STYLE_DANGER, "🗑️"),
+        v2_button("Add User", "ticket_add_btn", STYLE_PRIMARY, "➕"),
+        v2_button("Remove User", "ticket_remove_btn", STYLE_SECONDARY, "➖"),
     ]
 
 
@@ -179,11 +322,65 @@ async def _upload_transcript(transcript_bytes: bytes) -> str | None:
             ) as resp:
                 data = await resp.json()
                 url  = data.get("url")
-                print(f"[transcript] upload status={resp.status} url={url}")
+                log.info(f"[transcript] upload status={resp.status} url={url}")
                 return url
     except Exception as e:
-        print(f"[transcript] upload failed: {e}")
+        log.error(f"[transcript] upload failed: {e}")
         return None
+
+
+TICKET_TABLES = ("active_tickets", "ticket_attachment_map", "ticket_messages")
+
+TICKET_LOG_INSERT = (
+    "INSERT INTO ticket_logs (user_id, guild_id, channel_name, opened_at, closed_by, "
+    "reason, closed_at, transcript, transcript_url) VALUES (?,?,?,?,?,?,?,?,?)"
+)
+
+
+def ticket_epochs(opened_at: int | None) -> tuple[str, int, str]:
+    closed_at = int(datetime.now(timezone.utc).timestamp())
+    opened    = f"<t:{opened_at}:f>" if opened_at else "Unknown"
+    return opened, closed_at, f"<t:{closed_at}:f>"
+
+
+def transcript_button(url: str | None) -> dict:
+    return v2_link_button("📄 View Transcript", url or APP_BASE_URL)
+
+
+async def build_transcript(
+    bot: commands.Bot, channel: discord.abc.GuildChannel | discord.Thread
+) -> tuple[str | None, str]:
+    if not isinstance(channel, (discord.TextChannel, discord.Thread)):
+        log.warning(
+            f"[transcript] skipped for channel {getattr(channel, 'id', '?')} — "
+            f"unsupported type {type(channel).__name__}"
+        )
+        return None, ""
+    data = await generate_html_transcript(bot, channel)
+    return await _upload_transcript(data), data.decode("utf-8")
+
+
+async def record_ticket_log(
+    user_id: int,
+    guild_id: int,
+    channel_name: str,
+    opened_at: int | None,
+    closed_by: str,
+    reason: str,
+    closed_at: int,
+    transcript_text: str,
+    transcript_url: str | None,
+) -> None:
+    await run_query(
+        TICKET_LOG_INSERT,
+        (user_id, guild_id, channel_name, opened_at, closed_by, reason,
+         closed_at, transcript_text, transcript_url),
+    )
+
+
+async def purge_ticket_rows(channel_id: int) -> None:
+    for table in TICKET_TABLES:
+        await run_query(f"DELETE FROM {table} WHERE channel_id=?", (channel_id,))
 
 
 async def _send_dm_closed(
@@ -215,143 +412,216 @@ async def _send_dm_closed(
 
 
 def extract_v2_text(msg: discord.Message) -> str:
-    raw        = getattr(msg, "_raw_data", None) or {}
-    components = raw.get("components", [])
-
-    def render(comp: dict) -> str:
-        t = comp.get("type")
-        if t == 17:
-            return "\n".join(p for p in (render(c) for c in comp.get("components", [])) if p)
-        if t == 10:
-            return comp.get("content", "")
-        if t == 14:
-            return "---"
-        if t == 1:
-            labels = [btn.get("label", "") for btn in comp.get("components", []) if btn.get("label")]
-            return " ".join(f"[{l}]" for l in labels) if labels else ""
-        return ""
-
-    return "\n".join(p for p in (render(c) for c in components) if p)
+    raw = getattr(msg, "_raw_data", None) or {}
+    return components_to_text(raw.get("components", []), include_buttons=True)
 
 
-async def generate_html_transcript(bot: commands.Bot, channel: discord.TextChannel) -> bytes:
-    rows = await run_query(
-        "SELECT message_id, author_id, author_name, author_avatar, content, is_v2, sent_at "
-        "FROM ticket_messages WHERE channel_id=? ORDER BY sent_at ASC, id ASC",
-        (channel.id,), "all",
-    )
+INLINE_MEDIA_STYLE       = "max-width:300px;max-height:200px;border-radius:6px;margin-top:4px;display:block;"
+INLINE_STICKER_STYLE     = "max-width:160px;max-height:160px;border-radius:6px;margin-top:4px;"
+ATTACHMENT_MEDIA_STYLE   = "max-width:300px;max-height:200px;border-radius:6px;margin-top:6px;"
+ATTACHMENT_STICKER_STYLE = "max-width:160px;max-height:160px;border-radius:6px;margin-top:6px;"
+EMOJI_STYLE              = "width:22px;height:22px;vertical-align:middle;margin:0 2px;"
 
-    guild = channel.guild
+IMAGE_URL_EXTS   = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+GIF_URL_MARKERS  = ("tenor.com/view/", "giphy.com/", "tenor.com/gif")
+STICKER_MARKERS  = ("cdn.discordapp.com/stickers/", "media.discordapp.net/stickers/")
+VIDEO_EXTS       = ("mp4", "mov", "webm")
 
-    def resolve_user(uid: int) -> str:
-        m = guild.get_member(uid)
-        return m.display_name if m else str(uid)
+TRANSCRIPT_QUERY = (
+    "SELECT message_id, author_id, author_name, author_avatar, content, is_v2, sent_at "
+    "FROM ticket_messages WHERE channel_id=? ORDER BY sent_at ASC, id ASC"
+)
+ATTACHMENT_QUERY = (
+    "SELECT filename, permanent_url FROM ticket_attachment_map "
+    "WHERE channel_id=? AND message_id=?"
+)
 
-    def resolve_channel(cid: int) -> str:
-        ch = guild.get_channel(cid)
-        return f"#{ch.name}" if ch else "#unknown-channel"
 
-    def resolve_role(rid: int) -> str:
-        role = guild.get_role(rid)
+def mention_replacer(guild: discord.Guild):
+    def resolve_user(user_id: int) -> str:
+        member = guild.get_member(user_id)
+        return member.display_name if member else str(user_id)
+
+    def resolve_channel(channel_id: int) -> str:
+        channel = guild.get_channel(channel_id)
+        return f"#{channel.name}" if channel else "#unknown-channel"
+
+    def resolve_role(role_id: int) -> str:
+        role = guild.get_role(role_id)
         return f"@{role.name}" if role else "@unknown-role"
 
-    def render_markdown(text: str) -> str:
-        url_store: list[str] = []
+    return resolve_user, resolve_channel, resolve_role
 
-        text = re.sub(r'<@!?(\d+)>',  lambda m: f'[[MENTION]]@{resolve_user(int(m.group(1)))}[[/MENTION]]', text)
-        text = re.sub(r'<#(\d+)>',    lambda m: f'[[CHAN]]{resolve_channel(int(m.group(1)))}[[/CHAN]]', text)
-        text = re.sub(r'<@&(\d+)>',   lambda m: f'[[ROLE]]{resolve_role(int(m.group(1)))}[[/ROLE]]', text)
 
-        def stash_url(m: re.Match) -> str:
-            idx = len(url_store)
-            url_store.append(m.group(0))
-            return f'[[URL:{idx}]]'
-        text = re.sub(r'https?://\S+', stash_url, text)
-        text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        text = re.sub(r'\[\[MENTION\]\](.+?)\[\[/MENTION\]\]', r'<span class="mention">\1</span>', text)
-        text = re.sub(r'\[\[CHAN\]\](.+?)\[\[/CHAN\]\]',       r'<span class="mention">\1</span>', text)
-        text = re.sub(r'\[\[ROLE\]\](.+?)\[\[/ROLE\]\]',       r'<span class="mention role-mention">\1</span>', text)
+def esc(value: object) -> str:
+    return html.escape(str(value or ""), quote=True)
 
-        def restore_url(m: re.Match) -> str:
-            url   = url_store[int(m.group(1))]
-            lower = url.lower().split("?")[0]
-            if any(lower.endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".gif", ".webp")):
-                return f'<img src="{url}" style="max-width:300px;max-height:200px;border-radius:6px;margin-top:4px;display:block;" loading="lazy">'
-            if "tenor.com/view/" in lower or "giphy.com/" in lower or "tenor.com/gif" in lower:
-                return f'<img src="{url}" style="max-width:300px;max-height:200px;border-radius:6px;margin-top:4px;display:block;" loading="lazy">'
-            if "cdn.discordapp.com/stickers/" in lower or "media.discordapp.net/stickers/" in lower:
-                return f'<br><img src="{url}" style="max-width:160px;max-height:160px;border-radius:6px;margin-top:4px;" loading="lazy" title="Sticker"><br>'
-            return f'<a href="{url}" target="_blank" style="color:#00aff4;">{url}</a>'
-        text = re.sub(r'\[\[URL:(\d+)\]\]', restore_url, text)
-        text = re.sub(r'^## (.+)$', r'<h3>\1</h3>', text, flags=re.MULTILINE)
-        text = re.sub(r'^---$',     r'<hr class="v2-divider">', text, flags=re.MULTILINE)
-        text = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', text)
-        return text.replace("\n", "<br>")
 
-    rows_html = ""
-    for message_id, author_id, author_name, author_avatar, content_raw, is_v2, sent_at in (rows or []):  # type: ignore[union-attr]
-        ts         = datetime.fromtimestamp(sent_at, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-        avatar_tag = f'<img class="avatar" src="{author_avatar}" alt="" loading="lazy">' if author_avatar else '<div class="avatar-placeholder"></div>'
+def safe_src(url: str) -> str:
+    return esc(url) if url.lower().startswith(("http://", "https://", "data:image/")) else ""
 
-        cached_attachments = await run_query(
-            "SELECT filename, permanent_url FROM ticket_attachment_map WHERE channel_id=? AND message_id=?",
-            (channel.id, message_id), "all",
+
+def render_url(url: str) -> str:
+    lower = url.lower().split("?")[0]
+    src   = safe_src(url)
+    if not src:
+        return esc(url)
+    if any(lower.endswith(ext) for ext in IMAGE_URL_EXTS):
+        return f'<img src="{src}" style="{INLINE_MEDIA_STYLE}" loading="lazy">'
+    if any(marker in lower for marker in GIF_URL_MARKERS):
+        return f'<img src="{src}" style="{INLINE_MEDIA_STYLE}" loading="lazy">'
+    if any(marker in lower for marker in STICKER_MARKERS):
+        return (
+            f'<br><img src="{src}" style="{INLINE_STICKER_STYLE}" '
+            f'loading="lazy" title="Sticker"><br>'
+        )
+    return f'<a href="{src}" target="_blank" rel="noopener noreferrer" style="color:#00aff4;">{esc(url)}</a>'
+
+
+def render_markdown(text: str, guild: discord.Guild) -> str:
+    resolve_user, resolve_channel, resolve_role = mention_replacer(guild)
+    url_store: list[str] = []
+
+    text = text.replace(MARK, "")
+    text = re.sub(r'<@!?(\d+)>', lambda m: f'{MARK}m@{resolve_user(int(m.group(1)))}{MARK}', text)
+    text = re.sub(r'<#(\d+)>',   lambda m: f'{MARK}c{resolve_channel(int(m.group(1)))}{MARK}', text)
+    text = re.sub(r'<@&(\d+)>',  lambda m: f'{MARK}r{resolve_role(int(m.group(1)))}{MARK}', text)
+
+    def stash_url(match: re.Match) -> str:
+        url_store.append(match.group(0))
+        return f'{MARK}u{len(url_store) - 1}{MARK}'
+
+    def restore_url(match: re.Match) -> str:
+        index = int(match.group(1))
+        return render_url(url_store[index]) if index < len(url_store) else ""
+
+    text = URL_PATTERN.sub(stash_url, text)
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text = re.sub(f'{MARK}m(.*?){MARK}', r'<span class="mention">\1</span>', text)
+    text = re.sub(f'{MARK}c(.*?){MARK}', r'<span class="mention">\1</span>', text)
+    text = re.sub(f'{MARK}r(.*?){MARK}', r'<span class="mention role-mention">\1</span>', text)
+    text = re.sub(f'{MARK}u(\\d+){MARK}', restore_url, text)
+    text = re.sub(r'^## (.+)$', r'<h3>\1</h3>', text, flags=re.MULTILINE)
+    text = re.sub(r'^---$',     r'<hr class="v2-divider">', text, flags=re.MULTILINE)
+    text = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', text)
+    return text.replace("\n", "<br>")
+
+
+def split_emoji_attachments(
+    rows: list[tuple[str, str]],
+) -> tuple[dict[int, tuple[str, str]], list[tuple[str, str]]]:
+    emoji_map: dict[int, tuple[str, str]] = {}
+    others: list[tuple[str, str]] = []
+    for filename, url in rows:
+        if not filename.startswith("emoji:"):
+            others.append((filename, url))
+            continue
+        rest  = filename[6:]
+        parts = rest.split(":", 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            emoji_map[int(parts[0])] = (parts[1], url)
+        else:
+            emoji_map[len(emoji_map)] = (rest, url)
+    return emoji_map, others
+
+
+def inject_emojis(content: str, emoji_map: dict[int, tuple[str, str]]) -> str:
+    def substitute(match: re.Match) -> str:
+        entry = emoji_map.get(int(match.group(1)))
+        if not entry:
+            return ""
+        name, url = entry
+        src = safe_src(url)
+        if not src:
+            return f":{esc(name)}:"
+        return (
+            f'<img src="{src}" alt=":{esc(name)}:" title=":{esc(name)}:" '
+            f'loading="lazy" style="{EMOJI_STYLE}">'
         )
 
-        emoji_map: dict[int, tuple[str, str]] = {}
-        non_emoji_attachments: list[tuple[str, str]] = []
-        for filename, url in (cached_attachments or []):  # type: ignore[union-attr]
-            if filename.startswith("emoji:"):
-                rest  = filename[6:]
-                parts = rest.split(":", 1)
-                if len(parts) == 2 and parts[0].isdigit():
-                    emoji_map[int(parts[0])] = (parts[1], url)
-                else:
-                    emoji_map[len(emoji_map)] = (rest, url)
-            else:
-                non_emoji_attachments.append((filename, url))
+    return re.sub(r'\[\[EMOJI:(\d+)\]\]', substitute, content)
 
-        def _inject_emoji(m: re.Match) -> str:
-            idx = int(m.group(1))
-            if idx in emoji_map:
-                name, eurl = emoji_map[idx]
-                return f'<img src="{eurl}" alt=":{name}:" title=":{name}:" loading="lazy" style="width:22px;height:22px;vertical-align:middle;margin:0 2px;">'
-            return ""
 
-        content = render_markdown(content_raw or "")
-        content = re.sub(r'\[\[EMOJI:(\d+)\]\]', _inject_emoji, content)
+def render_attachment(filename: str, url: str) -> str:
+    src  = safe_src(url)
+    name = esc(filename)
+    if not src:
+        return f'<div class="attachment">📎 {name}</div>'
+    if filename.startswith("sticker:"):
+        sticker = esc(filename[8:])
+        return (
+            f'<div class="attachment"><img src="{src}" alt="{sticker}" '
+            f'title="Sticker: {sticker}" loading="lazy" style="{ATTACHMENT_STICKER_STYLE}"></div>'
+        )
+    extension = file_extension(filename)
+    if extension in INLINE_IMAGE_EXTS:
+        return (
+            f'<div class="attachment"><img src="{src}" alt="{name}" '
+            f'loading="lazy" style="{ATTACHMENT_MEDIA_STYLE}"></div>'
+        )
+    if extension in VIDEO_EXTS:
+        return (
+            f'<div class="attachment"><video controls style="{ATTACHMENT_MEDIA_STYLE}">'
+            f'<source src="{src}"><a href="{src}" target="_blank" rel="noopener noreferrer">'
+            f'▶️ {name}</a></video></div>'
+        )
+    return (
+        f'<div class="attachment"><a href="{src}" target="_blank" '
+        f'rel="noopener noreferrer">📎 {name}</a></div>'
+    )
 
-        attachments_html = ""
-        for filename, url in non_emoji_attachments:
-            if filename.startswith("sticker:"):
-                sn = filename[8:]
-                attachments_html += f'<div class="attachment"><img src="{url}" alt="{sn}" title="Sticker: {sn}" loading="lazy" style="max-width:160px;max-height:160px;border-radius:6px;margin-top:6px;"></div>'
-            else:
-                ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-                if ext in ("png", "jpg", "jpeg", "gif", "webp"):
-                    attachments_html += f'<div class="attachment"><img src="{url}" alt="{filename}" loading="lazy" style="max-width:300px;max-height:200px;border-radius:6px;margin-top:6px;"></div>'
-                elif ext in ("mp4", "mov", "webm"):
-                    attachments_html += f'<div class="attachment"><video controls style="max-width:300px;max-height:200px;border-radius:6px;margin-top:6px;"><source src="{url}"><a href="{url}" target="_blank">▶️ {filename}</a></video></div>'
-                else:
-                    attachments_html += f'<div class="attachment"><a href="{url}" target="_blank">📎 {filename}</a></div>'
 
-        content_div  = f'<div class="content">{content}</div>' if content.strip() else ""
-        bubble_class = "bubble v2-bubble" if is_v2 else "bubble"
-        rows_html += f"""
+def render_message_row(
+    author_name: str,
+    author_avatar: str,
+    sent_at: int,
+    is_v2: bool,
+    content: str,
+    attachments_html: str,
+) -> str:
+    timestamp  = datetime.fromtimestamp(sent_at or 0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    avatar_src = safe_src(author_avatar or "")
+    avatar_tag = (
+        f'<img class="avatar" src="{avatar_src}" alt="" loading="lazy">'
+        if avatar_src else '<div class="avatar-placeholder"></div>'
+    )
+    content_div  = f'<div class="content">{content}</div>' if content.strip() else ""
+    bubble_class = "bubble v2-bubble" if is_v2 else "bubble"
+    return f"""
         <div class="message">
             {avatar_tag}
             <div class="{bubble_class}">
-                <div class="meta"><span class="author">{author_name}</span><span class="ts">{ts}</span></div>
+                <div class="meta"><span class="author">{esc(author_name)}</span><span class="ts">{timestamp}</span></div>
                 {content_div}
                 {attachments_html}
             </div>
         </div>"""
 
+
+async def generate_html_transcript(bot: commands.Bot, channel: discord.TextChannel | discord.Thread) -> bytes:
+    rows  = await run_query(TRANSCRIPT_QUERY, (channel.id,), "all")
+    guild = channel.guild
+
+    rows_html = ""
+    for message_id, _author_id, author_name, author_avatar, content_raw, is_v2, sent_at in (rows or []):  # type: ignore[union-attr]
+        cached = await run_query(ATTACHMENT_QUERY, (channel.id, message_id), "all")
+        emoji_map, attachments = split_emoji_attachments(list(cached or []))  # type: ignore[arg-type]
+
+        content = inject_emojis(render_markdown(content_raw or "", guild), emoji_map)
+        rows_html += render_message_row(
+            author_name,
+            author_avatar,
+            sent_at,
+            bool(is_v2),
+            content,
+            "".join(render_attachment(name, url) for name, url in attachments),
+        )
+
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Transcript — {channel.name}</title>
+<title>Transcript — {esc(channel.name)}</title>
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   body {{ background: #1e1f22; color: #dcddde; font-family: 'Segoe UI', sans-serif; font-size: 14px; padding: 24px; }}
@@ -377,7 +647,7 @@ async def generate_html_transcript(bot: commands.Bot, channel: discord.TextChann
 </style>
 </head>
 <body>
-  <h1>🎫 {channel.name}</h1>
+  <h1>🎫 {esc(channel.name)}</h1>
   <p class="subtitle">Transcript exported by {FOOTER_TEXT} • {datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")} UTC</p>
   <hr>
   {rows_html}
@@ -397,12 +667,9 @@ async def close_ticket_final(bot: commands.Bot, channel: discord.TextChannel, st
     except Exception:
         user = None
 
-    transcript_bytes = await generate_html_transcript(bot, channel)
-    transcript_url   = await _upload_transcript(transcript_bytes)
-    closed_at        = int(datetime.now(timezone.utc).timestamp())
-    opened_epoch     = f"<t:{opened_at}:f>" if opened_at else "Unknown"
-    closed_epoch     = f"<t:{closed_at}:f>"
-    transcript_btn   = v2_link_button("📄 View Transcript", transcript_url or APP_BASE_URL)
+    transcript_url, transcript_text        = await build_transcript(bot, channel)
+    opened_epoch, closed_at, closed_epoch  = ticket_epochs(opened_at)
+    transcript_btn                         = transcript_button(transcript_url)
 
     if user:
         await _send_dm_closed(
@@ -427,33 +694,28 @@ async def close_ticket_final(bot: commands.Bot, channel: discord.TextChannel, st
     )
     await send_components_v2(bot.http.token, LOG_CHANNEL_ID, log_payload)
 
-    await run_query(
-        "INSERT INTO ticket_logs (user_id, guild_id, channel_name, opened_at, closed_by, reason, closed_at, transcript, transcript_url) VALUES (?,?,?,?,?,?,?,?,?)",
-        (user_id, guild_id, channel.name, opened_at, staff.name, reason, closed_at, transcript_bytes.decode("utf-8"), transcript_url),
+    await record_ticket_log(
+        user_id, guild_id, channel.name, opened_at, staff.name, reason,
+        closed_at, transcript_text, transcript_url,
     )
-    await run_query("DELETE FROM active_tickets WHERE channel_id=?", (channel.id,))
-    await run_query("DELETE FROM ticket_attachment_map WHERE channel_id=?", (channel.id,))
-    await run_query("DELETE FROM ticket_messages WHERE channel_id=?", (channel.id,))
+    await purge_ticket_rows(channel.id)
     await channel.delete()
 
 
 class CloseConfirmView(discord.ui.View):
     def __init__(self, bot: commands.Bot):
-        super().__init__(timeout=None)
+        super().__init__(timeout=CONFIRM_TIMEOUT)
         self.bot = bot
 
     @discord.ui.button(label="Yes, Close", style=discord.ButtonStyle.danger, emoji="✅", custom_id="ticket_confirm_yes")
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.send_modal(CloseReasonModal(self.bot))
-        try:
-            await interaction.message.delete()  # type: ignore[union-attr]
-        except Exception:
-            pass
+        with quiet("remove close prompt"):
+            await interaction.delete_original_response()
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, emoji="❌", custom_id="ticket_confirm_cancel")
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.defer()
-        await interaction.message.delete()  # type: ignore[union-attr]
+        await interaction.response.edit_message(content="Cancelled.", view=None)
 
 
 class CloseReasonModal(discord.ui.Modal, title="Close Ticket"):
@@ -601,43 +863,32 @@ class TicketModal(discord.ui.Modal, title="Ticket"):
         self.bot = bot
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        existing = await run_query("SELECT channel_id FROM active_tickets WHERE user_id=? AND guild_id=?", (interaction.user.id, interaction.guild_id), "one")
-        if existing:
-            chan    = interaction.guild.get_channel(existing[0])  # type: ignore[union-attr,index]
-            mention = chan.mention if chan else "your existing ticket"
-            await interaction.response.send_message(
-                f"You already have an open ticket: {mention}. Please continue there.", ephemeral=True
-            )
-            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
 
-        category   = interaction.guild.get_channel(TICKET_CATEGORY_ID)  # type: ignore[union-attr]
-        overwrites: dict = {
-            interaction.guild.default_role: discord.PermissionOverwrite(read_messages=False),  # type: ignore[union-attr]
-            interaction.user: discord.PermissionOverwrite(
-                read_messages=True, send_messages=True, attach_files=True, read_message_history=True, add_reactions=True,
-            ),
-            interaction.guild.me: discord.PermissionOverwrite(  # type: ignore[union-attr]
-                read_messages=True, send_messages=True, manage_channels=True,
-                manage_messages=True, attach_files=True, read_message_history=True,
-            ),
-        }
-        for role_id in MOD_ROLE_IDS:
-            role = interaction.guild.get_role(role_id)  # type: ignore[union-attr]
-            if role:
-                overwrites[role] = discord.PermissionOverwrite(
-                    read_messages=True, send_messages=True, attach_files=True,
-                    read_message_history=True, add_reactions=True, manage_messages=True,
+        async with _create_lock:
+            existing = await run_query("SELECT channel_id FROM active_tickets WHERE user_id=? AND guild_id=?", (interaction.user.id, interaction.guild_id), "one")
+            if existing:
+                chan    = interaction.guild.get_channel(existing[0])  # type: ignore[union-attr,index]
+                mention = chan.mention if chan else "your existing ticket"
+                await interaction.followup.send(
+                    f"You already have an open ticket: {mention}. Please continue there.", ephemeral=True
                 )
-        owner_role_obj = interaction.guild.get_role(OWNER_ROLE_ID)  # type: ignore[union-attr]
-        if owner_role_obj:
-            overwrites[owner_role_obj] = discord.PermissionOverwrite(
-                read_messages=True, send_messages=True, attach_files=True,
-                read_message_history=True, add_reactions=True, manage_messages=True,
+                return
+
+            category   = interaction.guild.get_channel(TICKET_CATEGORY_ID)  # type: ignore[union-attr]
+            overwrites = build_ticket_overwrites(interaction.guild, interaction.user)  # type: ignore[arg-type]
+
+            channel = await interaction.guild.create_text_channel(  # type: ignore[union-attr]
+                name=ticket_channel_name(interaction.user),
+                category=category,  # type: ignore[arg-type]
+                overwrites=overwrites,
+            )
+            opened_at = int(datetime.now(timezone.utc).timestamp())
+            await run_query(
+                "INSERT INTO active_tickets (channel_id, user_id, guild_id, opened_at) VALUES (?,?,?,?)",
+                (channel.id, interaction.user.id, interaction.guild_id, opened_at),
             )
 
-        channel   = await interaction.guild.create_text_channel(name=f"ticket-{interaction.user.name}", category=category, overwrites=overwrites)  # type: ignore[union-attr,arg-type]
-        opened_at = int(datetime.now(timezone.utc).timestamp())
-        await run_query("INSERT INTO active_tickets (channel_id, user_id, guild_id, opened_at) VALUES (?,?,?,?)", (channel.id, interaction.user.id, interaction.guild_id, opened_at))
         await channel.send(content=f"<@&{MOD_ROLE_IDS[0]}>")
 
         welcome_payload = v2_payload(
@@ -647,7 +898,7 @@ class TicketModal(discord.ui.Modal, title="Ticket"):
                 f"Welcome {interaction.user.mention}, thank you for reaching out to our support team! "
                 "Please describe your issue and we will get back to you as soon as possible."
             ),
-            {"type": 1, "components": _ticket_controls_raw()},
+            v2_button_row(*_ticket_controls_raw()),
             v2_footer(),
         )
         await send_and_log_v2(self.bot.http.token, channel.id, welcome_payload, self.bot.user)  # type: ignore[arg-type]
@@ -660,7 +911,7 @@ class TicketModal(discord.ui.Modal, title="Ticket"):
             v2_footer(),
         )
         await send_and_log_v2(self.bot.http.token, channel.id, answers_payload, self.bot.user)  # type: ignore[arg-type]
-        await interaction.response.send_message(f"Your ticket has been opened: {channel.mention}", ephemeral=True)
+        await interaction.followup.send(f"Your ticket has been opened: {channel.mention}", ephemeral=True)
 
 
 class LauncherView(discord.ui.View):
@@ -695,8 +946,8 @@ class LogsDropdownView(discord.ui.View):
         end     = min(start + 25, len(logs))
         current = logs[start:end]
         options = []
-        for i, log in enumerate(current):
-            log_id, user_id, guild_id, channel_name, opened_at, closed_by, reason, closed_at, transcript = log[:9]
+        for i, entry in enumerate(current):
+            log_id, user_id, guild_id, channel_name, opened_at, closed_by, reason, closed_at, transcript = entry[:9]
             date_str   = datetime.fromtimestamp(closed_at, tz=timezone.utc).strftime('%b %d, %Y') if closed_at else "Unknown"
             reason_str = (reason or "No reason provided")[:50]
             options.append(discord.SelectOption(label=channel_name[:100], description=f"{date_str} | {reason_str}", value=str(start + i)))
@@ -705,14 +956,14 @@ class LogsDropdownView(discord.ui.View):
         async def select_callback(interaction: discord.Interaction) -> None:
             try:
                 idx             = int(select.values[0])
-                log             = self.logs[idx]
-                transcript_url  = log[9] if len(log) > 9 else None
-                transcript_text = log[8]
+                entry           = self.logs[idx]
+                transcript_url  = entry[9] if len(entry) > 9 else None
+                transcript_text = entry[8]
                 if transcript_url:
                     await interaction.response.send_message(f"📄 **Transcript:** {transcript_url}", ephemeral=True)
                 elif transcript_text:
                     html_bytes = io.BytesIO(transcript_text.encode())
-                    await interaction.response.send_message(file=discord.File(html_bytes, filename=f"transcript-{log[3]}.html"), ephemeral=True)
+                    await interaction.response.send_message(file=discord.File(html_bytes, filename=f"transcript-{entry[3]}.html"), ephemeral=True)
                 else:
                     await interaction.response.send_message("No transcript available for this ticket.", ephemeral=True)
             except discord.errors.NotFound:
@@ -784,11 +1035,11 @@ class TicketCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        print("Ticket cog ready.")
+        log.info("Ticket cog ready.")
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        if not message.guild:
+        if not in_home_guild(message.guild):
             return
         if message.type not in (discord.MessageType.default, discord.MessageType.reply):
             return
@@ -802,30 +1053,47 @@ class TicketCog(commands.Cog):
             if callable(prefix):
                 prefix = await discord.utils.maybe_coroutine(prefix, self.bot, message)
             prefixes = (prefix,) if isinstance(prefix, str) else tuple(prefix)
-            if message.content and message.content.startswith(prefixes):
-                cmd_name = message.content.lstrip("".join(prefixes)).split()[0].lower() if message.content.strip() else ""
-                if cmd_name == "close":
-                    return
+            if invoked_command(message.content, prefixes) == "close":
+                return
 
-        if message.author.bot and message.flags.value & (1 << 15):
+        if message.author.bot and message.flags.value & SUPPRESS_EMBED_FLAG:
             return
 
-        content_parts: list[str] = []
-        if message.content:
-            content_parts.append(message.content)
-
         if not message.author.bot:
-            for sticker in message.stickers:
-                ext         = "gif" if sticker.format in (discord.StickerFormatType.apng, discord.StickerFormatType.gif) else "png"
-                sticker_url = f"https://media.discordapp.net/stickers/{sticker.id}.{ext}"
-                result      = await fetch_as_base64(sticker_url)
-                permanent   = f"data:{result[0]};base64,{result[1]}" if result else sticker_url
-                await run_query(
-                    "INSERT INTO ticket_attachment_map (channel_id, message_id, filename, permanent_url) VALUES (?,?,?,?)",
-                    (message.channel.id, message.id, f"sticker:{sticker.name}", permanent),
-                )
+            await self.store_stickers(message)
 
-        embed_urls_to_suppress: set[str] = set()
+        suppressed  = await self.store_embeds(message)
+        has_embeds  = any(embed.type in ("gifv", "image") for embed in message.embeds)
+        raw_content = message.content or ""
+        if not raw_content and not message.attachments and not message.stickers and not has_embeds:
+            return
+
+        content, emoji_index = replace_emoji_tokens(raw_content)
+        content = strip_suppressed_urls(content, suppressed)
+
+        avatar_url = str(message.author.display_avatar.url) if message.author.display_avatar else ""
+        await save_message_to_db(
+            message.channel.id, message.id, message.author.id,
+            message.author.display_name, avatar_url, content, False,
+            int(message.created_at.timestamp()),
+        )
+
+        await self.store_emojis(message, emoji_index)
+        await self.store_attachments(message)
+
+    async def store_stickers(self, message: discord.Message) -> None:
+        for sticker in message.stickers:
+            animated = sticker.format in (
+                discord.StickerFormatType.apng, discord.StickerFormatType.gif
+            )
+            url = f"https://media.discordapp.net/stickers/{sticker.id}.{'gif' if animated else 'png'}"
+            await save_attachment(
+                message.channel.id, message.id,
+                f"sticker:{sticker.name}", await as_permanent(url),
+            )
+
+    async def store_embeds(self, message: discord.Message) -> set[str]:
+        suppressed: set[str] = set()
         for embed in message.embeds:
             if embed.type == "gifv":
                 gif_url = (
@@ -834,116 +1102,92 @@ class TicketCog(commands.Cog):
                     or embed.url
                 )
                 if gif_url:
-                    await run_query(
-                        "INSERT INTO ticket_attachment_map (channel_id, message_id, filename, permanent_url) VALUES (?,?,?,?)",
-                        (message.channel.id, message.id, "embed.gif", gif_url),
-                    )
+                    await save_attachment(message.channel.id, message.id, "embed.gif", gif_url)
                 if embed.url:
-                    embed_urls_to_suppress.add(embed.url.strip())
-                    embed_urls_to_suppress.add(embed.url.strip().split("?")[0].rstrip("/"))
+                    suppressed.add(embed.url.strip())
+                    suppressed.add(embed.url.strip().split("?")[0].rstrip("/"))
             elif embed.type == "image" and embed.url:
-                result    = await fetch_as_base64(embed.url)
-                permanent = f"data:{result[0]};base64,{result[1]}" if result else embed.url
-                await run_query(
-                    "INSERT INTO ticket_attachment_map (channel_id, message_id, filename, permanent_url) VALUES (?,?,?,?)",
-                    (message.channel.id, message.id, "embed.png", permanent),
+                await save_attachment(
+                    message.channel.id, message.id,
+                    "embed.png", await as_permanent(embed.url),
                 )
-                embed_urls_to_suppress.add(embed.url.strip())
+                suppressed.add(embed.url.strip())
+        return suppressed
 
-        has_embeds  = any(e.type in ("gifv", "image") for e in message.embeds)
-        raw_content = "\n".join(content_parts) if content_parts else ""
-        if not raw_content and not message.attachments and not message.stickers and not has_embeds:
-            return
-
-        emoji_index: list[tuple[str, str, str]] = []
-
-        def _replace_emoji(m: re.Match) -> str:
-            animated = m.group(1) == "a"
-            name     = m.group(2)
-            eid      = m.group(3)
-            ext      = "gif" if animated else "webp"
-            idx      = len(emoji_index)
-            emoji_index.append((name, ext, eid))
-            return f"[[EMOJI:{idx}]]"
-
-        content = re.sub(r'<(a?):(\w+):(\d+)>', _replace_emoji, raw_content)
-
-        def _strip_gif_urls(m: re.Match) -> str:
-            url = m.group(0)
-            low = url.lower()
-            if "tenor.com/" in low or "giphy.com/" in low:
-                return ""
-            if url.strip() in embed_urls_to_suppress:
-                return ""
-            return url
-        content = re.sub(r'https?://\S+', _strip_gif_urls, content).strip()
-
-        avatar_url = str(message.author.display_avatar.url) if message.author.display_avatar else ""
-        sent_at    = int(message.created_at.timestamp())
-        await save_message_to_db(message.channel.id, message.id, message.author.id, message.author.display_name, avatar_url, content, False, sent_at)
-
-        emoji_seen: set[str] = set()
-        for idx, (name, ext, eid) in enumerate(emoji_index):
-            if eid in emoji_seen:
+    async def store_emojis(
+        self, message: discord.Message, emoji_index: list[tuple[str, str, str]]
+    ) -> None:
+        seen: set[str] = set()
+        for index, (name, ext, emoji_id) in enumerate(emoji_index):
+            if emoji_id in seen:
                 continue
-            emoji_seen.add(eid)
-            url       = f"https://cdn.discordapp.com/emojis/{eid}.{ext}"
-            result    = await fetch_as_base64(url)
-            permanent = f"data:{result[0]};base64,{result[1]}" if result else url
-            await run_query(
-                "INSERT INTO ticket_attachment_map (channel_id, message_id, filename, permanent_url) VALUES (?,?,?,?)",
-                (message.channel.id, message.id, f"emoji:{idx}:{name}.{ext}", permanent),
+            seen.add(emoji_id)
+            url = f"https://cdn.discordapp.com/emojis/{emoji_id}.{ext}"
+            await save_attachment(
+                message.channel.id, message.id,
+                f"emoji:{index}:{name}.{ext}", await as_permanent(url),
             )
 
-        if message.attachments:
-            for attachment in message.attachments:
-                ext = attachment.filename.rsplit(".", 1)[-1].lower() if "." in attachment.filename else ""
-                if ext in ("png", "jpg", "jpeg", "gif", "webp"):
-                    result    = await fetch_as_base64(attachment.url)
-                    permanent = f"data:{result[0]};base64,{result[1]}" if result else attachment.url
-                else:
-                    permanent = attachment.url
-                await run_query(
-                    "INSERT INTO ticket_attachment_map (channel_id, message_id, filename, permanent_url) VALUES (?,?,?,?)",
-                    (message.channel.id, message.id, attachment.filename, permanent),
-                )
+    async def store_attachments(self, message: discord.Message) -> None:
+        for attachment in message.attachments:
+            permanent = (
+                await as_permanent(attachment.url)
+                if file_extension(attachment.filename) in INLINE_IMAGE_EXTS
+                else attachment.url
+            )
+            await save_attachment(
+                message.channel.id, message.id, attachment.filename, permanent
+            )
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        if not in_home_guild(payload):
+            return
         await run_query("DELETE FROM ticket_messages WHERE channel_id=? AND message_id=?", (payload.channel_id, payload.message_id))
         await run_query("DELETE FROM ticket_attachment_map WHERE channel_id=? AND message_id=?", (payload.channel_id, payload.message_id))
 
     @commands.Cog.listener()
     async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
+        if not in_home_guild(payload):
+            return
         ticket = await run_query("SELECT channel_id FROM active_tickets WHERE channel_id=?", (payload.channel_id,), "one")
         if not ticket:
             return
         new_content = payload.data.get("content", "")
         if new_content:
-            def _strip_gif(m: re.Match) -> str:
-                low = m.group(0).lower()
-                return "" if "tenor.com/" in low or "giphy.com/" in low else m.group(0)
-            cleaned = re.sub(r'https?://\S+', _strip_gif, new_content).strip()
-            await run_query("UPDATE ticket_messages SET content=? WHERE channel_id=? AND message_id=?", (cleaned, payload.channel_id, payload.message_id))
+            cleaned = strip_suppressed_urls(new_content, set())
+            await run_query(
+                "UPDATE ticket_messages SET content=? WHERE channel_id=? AND message_id=?",
+                (cleaned, payload.channel_id, payload.message_id),
+            )
+
         for embed in payload.data.get("embeds", []):
-            if embed.get("type") == "gifv":
-                already = await run_query(
-                    "SELECT id FROM ticket_attachment_map WHERE channel_id=? AND message_id=? AND filename='embed.gif'",
-                    (payload.channel_id, payload.message_id), "one",
+            if embed.get("type") != "gifv":
+                continue
+            already = await run_query(
+                "SELECT id FROM ticket_attachment_map WHERE channel_id=? AND message_id=? "
+                "AND filename='embed.gif'",
+                (payload.channel_id, payload.message_id), "one",
+            )
+            if already:
+                continue
+            video     = embed.get("video", {})
+            thumbnail = embed.get("thumbnail", {})
+            gif_url = (
+                video.get("url")
+                or thumbnail.get("proxy_url")
+                or thumbnail.get("url")
+                or embed.get("url")
+            )
+            if gif_url:
+                await save_attachment(
+                    payload.channel_id, payload.message_id, "embed.gif", gif_url
                 )
-                if already:
-                    continue
-                video     = embed.get("video", {})
-                thumbnail = embed.get("thumbnail", {})
-                gif_url   = video.get("url") or thumbnail.get("proxy_url") or thumbnail.get("url") or embed.get("url")
-                if gif_url:
-                    await run_query(
-                        "INSERT INTO ticket_attachment_map (channel_id, message_id, filename, permanent_url) VALUES (?,?,?,?)",
-                        (payload.channel_id, payload.message_id, "embed.gif", gif_url),
-                    )
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
+        if not in_home_guild(member.guild):
+            return
         ticket = await run_query("SELECT channel_id, opened_at FROM active_tickets WHERE user_id=? AND guild_id=?", (member.id, member.guild.id), "one")
         if not ticket:
             return
@@ -953,12 +1197,9 @@ class TicketCog(commands.Cog):
             await run_query("DELETE FROM active_tickets WHERE channel_id=?", (channel_id,))
             return
 
-        transcript_bytes = await generate_html_transcript(self.bot, channel)  # type: ignore[arg-type]
-        transcript_url   = await _upload_transcript(transcript_bytes)
-        closed_at        = int(datetime.now(timezone.utc).timestamp())
-        opened_epoch     = f"<t:{opened_at}:f>" if opened_at else "Unknown"
-        closed_epoch     = f"<t:{closed_at}:f>"
-        transcript_btn   = v2_link_button("📄 View Transcript", transcript_url or APP_BASE_URL)
+        transcript_url, transcript_text       = await build_transcript(self.bot, channel)
+        opened_epoch, closed_at, closed_epoch = ticket_epochs(opened_at)
+        transcript_btn                        = transcript_button(transcript_url)
 
         log_payload = v2_payload(
             v2_text("## 📂 Ticket Closed"),
@@ -976,41 +1217,31 @@ class TicketCog(commands.Cog):
         )
         await send_components_v2(self.bot.http.token, LOG_CHANNEL_ID, log_payload)
 
-        await run_query(
-            "INSERT INTO ticket_logs (user_id, guild_id, channel_name, opened_at, closed_by, reason, closed_at, transcript, transcript_url) VALUES (?,?,?,?,?,?,?,?,?)",
-            (member.id, member.guild.id, channel.name, opened_at, "System", "User left the server", closed_at, transcript_bytes.decode("utf-8"), transcript_url),
+        await record_ticket_log(
+            member.id, member.guild.id, channel.name, opened_at, "System",
+            "User left the server", closed_at, transcript_text, transcript_url,
         )
-        await run_query("DELETE FROM active_tickets WHERE channel_id=?", (channel_id,))
-        await run_query("DELETE FROM ticket_attachment_map WHERE channel_id=?", (channel_id,))
-        await run_query("DELETE FROM ticket_messages WHERE channel_id=?", (channel_id,))
+        await purge_ticket_rows(channel_id)
         await channel.delete()  # type: ignore[union-attr]
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        if not in_home_guild(channel.guild):
+            return
         ticket = await run_query("SELECT user_id, guild_id, opened_at FROM active_tickets WHERE channel_id=?", (channel.id,), "one")
         if not ticket:
             return
         user_id, guild_id, opened_at = ticket  # type: ignore[misc]
-        closed_at    = int(datetime.now(timezone.utc).timestamp())
-        opened_epoch = f"<t:{opened_at}:f>" if opened_at else "Unknown"
-        closed_epoch = f"<t:{closed_at}:f>"
+        opened_epoch, closed_at, closed_epoch = ticket_epochs(opened_at)
 
         try:
             user_obj     = await self.bot.fetch_user(user_id)
             user_mention = user_obj.mention
         except Exception:
-            user_obj     = None
             user_mention = f"<@{user_id}>"
 
-        if isinstance(channel, discord.TextChannel):
-            transcript_bytes = await generate_html_transcript(self.bot, channel)
-            transcript_url   = await _upload_transcript(transcript_bytes)
-            transcript_text  = transcript_bytes.decode("utf-8")
-        else:
-            transcript_url  = None
-            transcript_text = ""
-
-        transcript_btn = v2_link_button("📄 View Transcript", transcript_url or APP_BASE_URL)
+        transcript_url, transcript_text = await build_transcript(self.bot, channel)
+        transcript_btn                  = transcript_button(transcript_url)
 
         await _send_dm_closed(
             self.bot.http.token, user_id, channel.guild.name,  # type: ignore[union-attr]
@@ -1018,13 +1249,11 @@ class TicketCog(commands.Cog):
             "No reason provided", transcript_url,
         )
 
-        await run_query(
-            "INSERT INTO ticket_logs (user_id, guild_id, channel_name, opened_at, closed_by, reason, closed_at, transcript, transcript_url) VALUES (?,?,?,?,?,?,?,?,?)",
-            (user_id, guild_id, channel.name, opened_at, "Manual deletion", "No reason provided", closed_at, transcript_text, transcript_url),
+        await record_ticket_log(
+            user_id, guild_id, channel.name, opened_at, "Manual deletion",
+            "No reason provided", closed_at, transcript_text, transcript_url,
         )
-        await run_query("DELETE FROM active_tickets WHERE channel_id=?", (channel.id,))
-        await run_query("DELETE FROM ticket_attachment_map WHERE channel_id=?", (channel.id,))
-        await run_query("DELETE FROM ticket_messages WHERE channel_id=?", (channel.id,))
+        await purge_ticket_rows(channel.id)
 
         log_payload = v2_payload(
             v2_text("## 📂 Ticket Force Closed"),

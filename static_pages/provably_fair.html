@@ -1,0 +1,1023 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" type="image/png" href="/icons/bearbot.png">
+<title>Provably Fair · Bear Bot</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --void: #07070a;
+    --void-soft: #0d0d12;
+    --ledger: rgba(22,22,29,0.88);
+    --ledger-raised: #1d1d26;
+    --line: rgba(255,255,255,0.085);
+    --line-strong: rgba(240,201,135,0.28);
+    --bone: #f0eee9;
+    --mist: #9b9aa6;
+    --mist-dim: #5d5d68;
+    --bullion: #d7b36e;
+    --bullion-bright: #f2d28d;
+    --green: #8fc9a3;
+    --red: #f27f7f;
+    --display: 'Bricolage Grotesque', sans-serif;
+    --body: 'Inter', sans-serif;
+    --mono: 'JetBrains Mono', monospace;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { background: var(--void); color-scheme: dark; }
+
+  body {
+    background:
+      radial-gradient(circle at 16% -10%, rgba(215,179,110,0.12), transparent 30%),
+      linear-gradient(180deg, #0d0d12 0%, var(--void) 48%, #050507 100%);
+    color: var(--bone);
+    font-family: var(--body);
+    font-size: 14px;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    opacity: 0;
+    transform: translateY(8px);
+    transition: opacity 0.38s ease, transform 0.38s ease;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body.ready { opacity: 1; transform: translateY(0); }
+
+  .header {
+    border-bottom: 1px solid var(--line);
+    padding: 34px 44px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    flex-wrap: wrap;
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+  }
+
+  .header::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(90deg, rgba(215,179,110,0.08), transparent 36%),
+      linear-gradient(180deg, rgba(255,255,255,0.035), transparent 78%);
+    pointer-events: none;
+    z-index: -1;
+  }
+
+  .header-left { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.24em;
+    color: var(--bullion);
+    text-transform: uppercase;
+    overflow-wrap: anywhere;
+  }
+
+  .page-title {
+    font-family: var(--display);
+    font-size: clamp(28px, 4vw, 44px);
+    font-weight: 800;
+    color: var(--bone);
+    line-height: 1.05;
+    overflow-wrap: anywhere;
+  }
+
+  .stats-row { display: flex; gap: 10px; flex-wrap: wrap; }
+
+  .stat-pill {
+    background: linear-gradient(180deg, rgba(255,255,255,0.045), rgba(255,255,255,0.018)), var(--ledger);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 124px;
+    min-height: 76px;
+    justify-content: center;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.18);
+  }
+
+  .stat-pill .label {
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.16em;
+    color: var(--mist);
+    text-transform: uppercase;
+  }
+
+  .stat-pill .value {
+    font-family: var(--mono);
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--bullion);
+  }
+
+  .content { padding: 34px 44px 60px; flex: 1; display: flex; flex-direction: column; gap: 26px; }
+  .stack { display: flex; flex-direction: column; gap: 26px; }
+
+  .explainer {
+    border: 1px solid var(--line);
+    border-left: 2px solid var(--bullion);
+    border-radius: 14px;
+    background: var(--ledger);
+    padding: 20px 24px;
+    color: var(--mist);
+    line-height: 1.7;
+    max-width: 980px;
+  }
+
+  .explainer strong { color: var(--bone); font-weight: 600; }
+  .explainer code { font-family: var(--mono); color: var(--bullion-bright); font-size: 12px; }
+
+  .attempt {
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: var(--ledger);
+    overflow: hidden;
+    box-shadow: 0 18px 44px rgba(0,0,0,0.22);
+  }
+
+  .panel {
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: var(--ledger);
+    padding: 24px 26px;
+    box-shadow: 0 18px 44px rgba(0,0,0,0.22);
+  }
+
+  .attempt-head {
+    padding: 22px 26px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    flex-wrap: wrap;
+    background: linear-gradient(180deg, rgba(255,255,255,0.03), transparent);
+  }
+
+  .attempt-title { font-family: var(--display); font-size: 20px; font-weight: 700; }
+  .attempt-sub { font-family: var(--mono); font-size: 10px; letter-spacing: 0.16em; color: var(--mist); text-transform: uppercase; margin-top: 3px; }
+
+  .verdict {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    padding: 9px 15px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+  }
+
+  .verdict::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .verdict.pass    { color: var(--green);   border-color: rgba(143,201,163,0.4); background: rgba(143,201,163,0.08); }
+  .verdict.pending { color: var(--bullion); border-color: var(--line-strong);     background: rgba(215,179,110,0.08); }
+
+  .section { padding: 24px 26px; border-bottom: 1px solid var(--line); }
+  .section:last-child { border-bottom: none; }
+
+  .section-label {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.2em;
+    color: var(--bullion);
+    text-transform: uppercase;
+    margin-bottom: 16px;
+  }
+
+  .kv { display: grid; grid-template-columns: minmax(140px, 200px) 1fr; gap: 12px 20px; align-items: start; }
+
+  .kv dt {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.14em;
+    color: var(--mist);
+    text-transform: uppercase;
+    padding-top: 3px;
+  }
+
+  .kv dd { font-family: var(--mono); font-size: 12px; color: var(--bone); overflow-wrap: anywhere; line-height: 1.6; }
+  .kv dd .note { display: block; font-family: var(--body); font-size: 11px; color: var(--mist-dim); margin-top: 4px; }
+
+  .hash { color: var(--bullion-bright); }
+  .muted { color: var(--mist); }
+  .ok { color: var(--green); }
+  .bad { color: var(--red); }
+
+  a { color: var(--bullion); text-decoration: none; border-bottom: 1px solid rgba(215,179,110,0.3); }
+  a:hover { color: var(--bullion-bright); }
+
+  .mono-block {
+    font-family: var(--mono);
+    font-size: 12px;
+    background: var(--void-soft);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px 16px;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.65;
+    color: var(--bone);
+  }
+
+  .code-block {
+    white-space: pre;
+    overflow-wrap: normal;
+    overflow-x: auto;
+    max-height: 620px;
+    overflow-y: auto;
+  }
+
+  .code-block::-webkit-scrollbar { width: 9px; height: 9px; }
+  .code-block::-webkit-scrollbar-track { background: transparent; }
+  .code-block::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 6px; }
+  .code-block::-webkit-scrollbar-thumb:hover { background: rgba(215,179,110,0.35); }
+
+  .draw { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 10px; overflow: hidden; }
+
+  .draw-head {
+    padding: 11px 14px;
+    background: var(--ledger-raised);
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .draw-head .n { font-family: var(--mono); font-size: 10px; letter-spacing: 0.16em; color: var(--bullion); text-transform: uppercase; }
+  .draw-head .meta { font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em; color: var(--mist-dim); text-transform: uppercase; }
+  .draw-head .w { font-family: var(--mono); font-size: 12px; color: var(--bullion-bright); overflow-wrap: anywhere; }
+  .draw-body { padding: 14px; }
+
+  .calc { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 7px 14px; align-items: baseline; }
+
+  .calc .cap {
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.16em;
+    color: var(--mist-dim);
+    text-transform: uppercase;
+  }
+
+  .calc .val { font-family: var(--mono); font-size: 11.5px; color: var(--mist); overflow-wrap: anywhere; line-height: 1.55; }
+  .calc .val.plain { color: var(--mist); }
+  .calc .val b { color: var(--bullion-bright); font-weight: 600; }
+
+  .formula { font-family: var(--mono); font-size: 12px; color: var(--mist); overflow-wrap: anywhere; line-height: 1.7; }
+  .formula b { color: var(--bullion-bright); font-weight: 600; }
+
+  .people-scroll {
+    max-height: 560px;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 6px;
+    background: var(--void-soft);
+  }
+
+  .people-scroll::-webkit-scrollbar { width: 9px; }
+  .people-scroll::-webkit-scrollbar-track { background: transparent; }
+  .people-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 6px; }
+  .people-scroll::-webkit-scrollbar-thumb:hover { background: rgba(215,179,110,0.35); }
+
+  .people { column-width: 292px; column-gap: 22px; }
+  .person { break-inside: avoid; }
+
+  .person {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 3px 8px;
+    border-radius: 5px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+  }
+
+  .person .id { color: var(--mist); }
+  .person .nm { color: var(--bone); margin-left: auto; }
+  .person.win { background: rgba(215,179,110,0.11); }
+  .person.win .id, .person.win .nm { color: var(--bullion-bright); }
+  .person.ex { background: rgba(242,127,127,0.1); }
+  .person.ex .i, .person.ex .id, .person.ex .nm { color: var(--red); }
+
+  .person .i { color: var(--mist-dim); min-width: 22px; text-align: right; font-size: 10px; }
+
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+
+  .tab {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    padding: 7px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--mist);
+    cursor: pointer;
+    transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+  }
+
+  .tab:hover { color: var(--bullion-bright); border-color: var(--line-strong); }
+  .tab.on { background: rgba(215,179,110,0.12); color: var(--bullion-bright); border-color: var(--line-strong); }
+  .pool-note { font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em; color: var(--mist-dim); text-transform: uppercase; margin-bottom: 12px; }
+
+  details { border: 1px solid var(--line); border-radius: 10px; background: var(--void-soft); }
+  details + details, .draw + details, details + .draw { margin-top: 10px; }
+
+  summary {
+    padding: 11px 14px;
+    cursor: pointer;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--bullion);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  summary::-webkit-details-marker { display: none; }
+  summary .spacer { flex: 1; }
+  summary .meta { color: var(--mist-dim); letter-spacing: 0.1em; }
+  summary::after { content: '+'; color: var(--mist); font-size: 13px; }
+  details[open] summary::after { content: '\2212'; }
+  details[open] summary { border-bottom: 1px solid var(--line); }
+  summary:hover { color: var(--bullion-bright); }
+  .details-body { padding: 14px; }
+
+  .hint { font-size: 12px; color: var(--mist-dim); line-height: 1.6; margin: 8px 0 14px; }
+
+  .snippet-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+
+  .copy-btn {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--bullion);
+    background: transparent;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    padding: 8px 16px;
+    cursor: pointer;
+    transition: background 0.18s ease, color 0.18s ease;
+  }
+
+  .copy-btn:hover { background: rgba(215,179,110,0.1); color: var(--bullion-bright); }
+  .copy-btn.done { color: var(--green); border-color: rgba(143,201,163,0.45); background: rgba(143,201,163,0.1); }
+
+  .lede { font-size: 14px; color: var(--mist); line-height: 1.75; max-width: 920px; margin-bottom: 22px; }
+  .lede strong { color: var(--bone); font-weight: 600; }
+
+  .flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 22px; }
+
+  .node {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 17px 18px;
+    background: var(--void-soft);
+  }
+
+  .node .num {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--void);
+    background: var(--bullion);
+    width: 19px;
+    height: 19px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 11px;
+  }
+
+  .node h4 { font-family: var(--display); font-size: 15px; font-weight: 700; color: var(--bone); margin-bottom: 7px; }
+  .node p { font-size: 12.5px; color: var(--mist); line-height: 1.65; }
+  .node .when { display: block; font-family: var(--mono); font-size: 9px; letter-spacing: 0.14em; color: var(--bullion); text-transform: uppercase; margin-top: 11px; }
+
+  .why { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 20px; }
+
+  .wcard {
+    border: 1px solid var(--line);
+    border-left: 2px solid var(--green);
+    border-radius: 12px;
+    padding: 17px 20px;
+    background: var(--void-soft);
+  }
+
+  .wcard h4 { font-size: 13.5px; color: var(--bone); font-weight: 600; margin-bottom: 8px; line-height: 1.5; }
+  .wcard p { font-size: 12.5px; color: var(--mist); line-height: 1.7; }
+  .wcard p strong { color: var(--bone); font-weight: 600; }
+
+  .steps { margin: 0 0 14px; padding-left: 20px; color: var(--mist); line-height: 1.75; font-size: 13px; }
+  .steps li { margin-bottom: 10px; padding-left: 4px; }
+  .steps li::marker { color: var(--bullion); font-family: var(--mono); font-size: 12px; }
+
+  .empty-state {
+    border: 1px dashed var(--line);
+    border-radius: 16px;
+    padding: 70px 30px;
+    text-align: center;
+    color: var(--mist);
+  }
+  .empty-state h2 { font-family: var(--display); font-size: 22px; color: var(--bone); margin-bottom: 8px; }
+
+  .footer-explainer { border-top: 1px solid var(--line); padding: 0 44px; }
+  .footer-explainer details { border: none; border-radius: 0; background: none; }
+  .footer-explainer summary { padding: 22px 0; font-size: 10px; letter-spacing: 0.2em; }
+  .footer-explainer details[open] summary { border-bottom: none; }
+  .footer-explainer .details-body { padding: 0 0 34px; }
+
+  .footer {
+    border-top: 1px solid var(--line);
+    padding: 24px 44px;
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.14em;
+    color: var(--mist-dim);
+    text-transform: uppercase;
+  }
+
+  @media (max-width: 720px) {
+    .header, .content, .footer { padding-left: 20px; padding-right: 20px; }
+    .section, .attempt-head { padding-left: 18px; padding-right: 18px; }
+    .kv { grid-template-columns: 1fr; gap: 6px 0; }
+    .kv dt { padding-top: 10px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    body, body.ready { transition: none; opacity: 1; transform: none; }
+  }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div class="header-left">
+    <span class="eyebrow" id="eyebrow">Provably Fair · Giveaway Verification</span>
+    <h1 class="page-title" id="pageTitle">Giveaway</h1>
+  </div>
+  <div class="stats-row" id="statsRow"></div>
+</div>
+
+<div class="content">
+  <div class="explainer">
+    Winners here are drawn from <strong>drand</strong>, a public randomness beacon run by the
+    <a href="https://drand.love/" target="_blank" rel="noopener">League of Entropy</a>. When entries
+    close, the bot publishes a <strong>seal</strong>: the SHA-256 hash of the entrant list plus the
+    number of a drand round that <strong>has not happened yet</strong>. Each round has exactly one
+    possible value, so once that seal is posted neither the operator nor drand can steer the result.
+    Everything below recomputes in your browser — <code>randomness</code> is the SHA-256 of the
+    round's signature, and each winner follows from it by plain arithmetic.
+  </div>
+  <div id="attempts" class="stack"></div>
+</div>
+
+<div class="footer-explainer" id="howItWorks"></div>
+
+<div class="footer">
+  <span>© Bear Bot</span>
+  <span id="footerNote">drand quicknet · bls-unchained-g1-rfc9380</span>
+</div>
+
+<script>
+  let DATA;
+  try {
+    DATA = __PROVABLY_FAIR_DATA__;
+  } catch (e) {
+    DATA = null;
+  }
+
+  const PREVIEW = !DATA;
+  if (PREVIEW) {
+    DATA = { found: false, prize: "Giveaway", messageId: null, attempts: [] };
+  }
+
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  };
+
+  const fmtTime = (ts) => {
+    if (!ts) return "—";
+    return new Date(ts * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC");
+  };
+
+  function nameFor(a, id) {
+    const n = (a.names || {})[String(id)];
+    return n ? `${n}` : String(id);
+  }
+
+  function disclose(label, meta, body) {
+    const d = el("details");
+    const s = el("summary");
+    s.appendChild(el("span", null, label));
+    s.appendChild(el("span", "spacer"));
+    if (meta) s.appendChild(el("span", "meta", meta));
+    d.appendChild(s);
+    const wrap = el("div", "details-body");
+    wrap.appendChild(body);
+    d.appendChild(wrap);
+    return d;
+  }
+
+  function copyButton(text) {
+    const btn = el("button", "copy-btn", "Copy");
+    btn.type = "button";
+    btn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = "Copied";
+        btn.classList.add("done");
+      } catch (e) {
+        btn.textContent = "Press ctrl+C";
+      }
+      setTimeout(() => {
+        btn.textContent = "Copy";
+        btn.classList.remove("done");
+      }, 2000);
+    });
+    return btn;
+  }
+
+  function kvRow(dl, label, value, cls, note) {
+    dl.appendChild(el("dt", null, label));
+    const dd = el("dd", cls);
+    if (value instanceof Node) dd.appendChild(value);
+    else dd.textContent = value === null || value === undefined || value === "" ? "—" : String(value);
+    if (note) dd.appendChild(el("span", "note", note));
+    dl.appendChild(dd);
+  }
+
+  function renderCommitment(a) {
+    const sec = el("div", "section");
+    sec.appendChild(el("div", "section-label", "The commitment"));
+    const dl = el("dl", "kv");
+
+    const link = el("a", null, String(a.round));
+    link.href = a.roundUrl;
+    link.target = "_blank";
+    link.rel = "noopener";
+    kvRow(dl, "drand round", link, null, "Fetch it yourself — the randomness below must match.");
+
+    if (a.attempt === 0) {
+      kvRow(dl, "Sealed list", a.entrantHash, "hash",
+        "SHA-256 of the participant IDs above, sorted ascending and joined with commas.");
+      kvRow(dl, "Winners drawn", a.winnersNeeded);
+    } else {
+      const gone = (a.excluded || []).length;
+      kvRow(dl, "Sealed list", "same as the giveaway draw", "muted",
+        "The participant list never changes — a reroll only commits to a new round.");
+      kvRow(dl, "Pool", `${a.entrantCount - gone} of ${a.entrantCount}`, null,
+        `${gone} already-drawn winner${gone === 1 ? "" : "s"} excluded.`);
+      kvRow(dl, "Replacing", (a.replaced || []).map((u) => nameFor(a, u)).join(", ") || "—");
+    }
+
+    const lead = a.commitTs ? a.roundAvailableAt - a.commitTs : null;
+    if (lead === null) {
+      kvRow(dl, "Seal lead time", "not recorded", "bad",
+        "The seal message could not be posted, so there is no third-party timestamp for this draw.");
+    } else {
+      const node = el("span", lead >= 1 ? "ok" : "bad", `${lead}s before the round existed`);
+      kvRow(dl, "Seal lead time", node, null,
+        `Sealed ${fmtTime(a.commitTs)} · round published ${fmtTime(a.roundAvailableAt)}`);
+    }
+    sec.appendChild(dl);
+    return sec;
+  }
+
+  function poolLabel(attempt, i, total) {
+    const suffix = total > 1 ? ` ${i + 1}` : "";
+    if (attempt > 0) return `Reroll ${attempt} winner${suffix}`;
+    return `Giveaway winner${suffix}`;
+  }
+
+  function removedCount(a, s) {
+    return (a.entrants || []).length - (s.pool || []).length;
+  }
+
+  function allPools() {
+    const out = [];
+    DATA.attempts.forEach((a) => {
+      const steps = a.steps || [];
+      steps.forEach((s, i) => {
+        const removed = removedCount(a, s);
+        if (!removed) return;
+        out.push({
+          label: poolLabel(a.attempt, i, steps.length),
+          pool: (s.pool || []).map(String),
+          winner: String(s.winner),
+          removed,
+        });
+      });
+    });
+    return out;
+  }
+
+  function renderPool(pool, base) {
+    const wrap = el("div", "people-scroll");
+    const grid = el("div", "people");
+    pool.pool.forEach((id, i) => {
+      const row = el("div", "person");
+      if (pool.replaced && pool.replaced.has(id)) row.classList.add("ex");
+      else if (pool.winners && pool.winners.has(id)) row.classList.add("win");
+      row.appendChild(el("span", "i", i));
+      row.appendChild(el("span", "id", id));
+      const name = (base.names || {})[id];
+      if (name) row.appendChild(el("span", "nm", name));
+      grid.appendChild(row);
+    });
+    wrap.appendChild(grid);
+    return wrap;
+  }
+
+  function finalState() {
+    const won = new Set();
+    const replaced = new Set();
+    DATA.attempts.forEach((a) => {
+      (a.winners || []).forEach((w) => won.add(String(w)));
+      (a.replaced || []).forEach((w) => replaced.add(String(w)));
+    });
+    replaced.forEach((r) => won.delete(r));
+    return { won, replaced };
+  }
+
+  function renderParticipantsOnce() {
+    const base = DATA.attempts.find((a) => (a.entrants || []).length);
+    if (!base) return null;
+
+    const picks = allPools();
+    const state = finalState();
+    const rerolls = DATA.attempts.length - 1;
+    const pools = [{
+      label: "All participants",
+      pool: base.entrants,
+      winners: state.won,
+      replaced: state.replaced,
+      overview: true,
+    }].concat(picks.map((p) => ({
+      label: p.label,
+      pool: p.pool,
+      winners: new Set([p.winner]),
+      removed: p.removed,
+    })));
+
+    const sec = el("div", "panel");
+    sec.appendChild(el("div", "section-label", `Participants · ${base.entrantCount}`));
+    sec.appendChild(el("p", "hint", picks.length
+      ? "Frozen when entries closed and sorted ascending. The first tab is everyone, with the winners as "
+        + "they finally stand. The rest are the pools each pick actually used — a pick removes its winner, "
+        + "so the survivors renumber, and the index on that pick's card points straight into its own tab."
+      : "Frozen when entries closed and sorted ascending. This is the exact list the draw ran against, "
+        + "and the index on the card below points straight into it."));
+
+    if (!picks.length) {
+      const solo = el("div", "pool-note");
+      const n    = state.won.size;
+      solo.textContent =
+        `${base.entrants.length} entrants · ${n} winner${n === 1 ? "" : "s"} as they finally stand`;
+      sec.appendChild(solo);
+      sec.appendChild(renderPool(pools[0], base));
+      return sec;
+    }
+
+    const tabs = el("div", "tabs");
+    const note = el("div", "pool-note");
+    const host = el("div");
+
+    const select = (idx) => {
+      Array.from(tabs.children).forEach((c, i) => c.classList.toggle("on", i === idx));
+      const p = pools[idx];
+      if (p.overview) {
+        const n = state.won.size;
+        note.textContent =
+          `${p.pool.length} entrants · ${n} winner${n === 1 ? "" : "s"} as they finally stand`
+          + (rerolls ? ` · ${state.replaced.size} replaced across ${rerolls} reroll${rerolls === 1 ? "" : "s"}` : "");
+      } else {
+        note.textContent = p.removed
+          ? `${p.pool.length} in this pool · ${p.removed} already drawn and removed`
+          : `${p.pool.length} in this pool · nobody removed yet`;
+      }
+      host.textContent = "";
+      host.appendChild(renderPool(p, base));
+    };
+
+    pools.forEach((p, idx) => {
+      const btn = el("button", "tab", p.label);
+      btn.type = "button";
+      btn.addEventListener("click", () => select(idx));
+      tabs.appendChild(btn);
+    });
+
+    sec.appendChild(tabs);
+    sec.appendChild(note);
+    sec.appendChild(host);
+    select(0);
+    return sec;
+  }
+
+  function renderBeacon(a) {
+    const sec = el("div", "section");
+    sec.appendChild(el("div", "section-label", "The randomness"));
+    const dl = el("dl", "kv");
+    kvRow(dl, "Signature", a.signature, "hash", "BLS threshold signature for the round above. One round, one possible signature.");
+    kvRow(dl, "Randomness", a.randomness, "hash", "= SHA-256 of the raw bytes of the signature above.");
+    sec.appendChild(dl);
+    return sec;
+  }
+
+  function drawLabel(a, i, total) {
+    return poolLabel(a.attempt, i, total);
+  }
+
+  function renderCode() {
+    if (!DATA.code) return null;
+    const total = DATA.attempts.reduce((n, a) => n + (a.steps || []).length, 0);
+    const sec = el("div", "panel");
+    const head = el("div", "snippet-head");
+    head.appendChild(el("div", "section-label", "Verify it yourself"));
+    head.appendChild(copyButton(DATA.code));
+    sec.appendChild(head);
+
+    const ol = el("ol", "steps");
+    const one = el("li");
+    one.appendChild(document.createTextNode(
+      "Fetch each round below straight from drand and check its signature matches the one shown "
+      + "on that card. drand is run by the League of Entropy, not by us, and a round has exactly one "
+      + "valid signature."));
+    ol.appendChild(one);
+    const two = el("li");
+    two.appendChild(document.createTextNode(
+      `Copy this script and run it anywhere. It reproduces all ${total} pick`
+      + `${total === 1 ? "" : "s"} — the giveaway and every reroll — from those signatures and the `
+      + "participant list, using nothing but hashlib."));
+    ol.appendChild(two);
+    sec.appendChild(ol);
+
+    sec.appendChild(el("div", "mono-block code-block", DATA.code));
+
+    const note = el("div", "formula");
+    note.style.marginTop = "12px";
+    note.appendChild(document.createTextNode("Paste it into "));
+    const link = el("a", null, "online-python.com");
+    link.href = "https://www.online-python.com/";
+    link.target = "_blank";
+    link.rel = "noopener";
+    note.appendChild(link);
+    note.appendChild(document.createTextNode(" and press Run — the output must match every row above."));
+    sec.appendChild(note);
+
+    sec.appendChild(el("p", "hint",
+      "Each seal was posted to Discord before its round existed, and Discord timestamped it. "
+      + "That is what stops the list being edited after the fact. Note that every reroll uses its own "
+      + "later round — reusing the first one would let the outcome be picked in advance."));
+    return sec;
+  }
+
+  function renderDraws(a) {
+    const sec = el("div", "section");
+    const steps = a.steps || [];
+    sec.appendChild(el("div", "section-label",
+      steps.length > 1 ? `How each of the ${steps.length} winners was picked` : "How the winner was picked"));
+
+    sec.appendChild(el("div", "mono-block", "index = SHA-256( randomness : sealed list : n ) mod pool size"));
+    sec.appendChild(el("p", "hint",
+      "Only one random value exists here: the randomness above, which came from drand. Everything below is "
+      + "computed from it. SHA-256 is not a source of randomness — it is a fixed function, so the same input "
+      + "always gives the same output, which is exactly why you can reproduce all of this yourself."));
+    const hasOwnTabs = steps.some((s) => removedCount(a, s));
+    sec.appendChild(el("p", "hint",
+      steps.length > 1
+        ? "Between picks nothing changes except n. The winner just taken leaves the pool, so nobody can "
+          + "win twice and the pool shrinks by one — switch pool in the participants list above to see "
+          + "the numbering each pick used."
+        : hasOwnTabs
+          ? "Switch pool in the participants list above to see the numbering this pick used."
+          : "The participants list above is the exact pool this pick used, in the same order."));
+
+    if (steps.length) {
+      const shared = steps[0].preimage.replace(/:\d+$/, ":n");
+      sec.appendChild(disclose("Show the exact preimage text", `${shared.length} chars`,
+        el("div", "mono-block", shared)));
+    }
+
+    steps.forEach((step, i) => {
+      const box  = el("div", "draw");
+      const head = el("div", "draw-head");
+      const left = el("div");
+      left.appendChild(el("span", "n", drawLabel(a, i, steps.length)));
+      const gone = steps.slice(0, i).map((s) => nameFor(a, s.winner));
+      left.appendChild(el("span", "meta",
+        `  n=${step.draw} · pool ${step.pool_size}` + (gone.length ? ` · minus ${gone.join(", ")}` : "")));
+      head.appendChild(left);
+      head.appendChild(el("span", "w", nameFor(a, step.winner)));
+      box.appendChild(head);
+
+      const body = el("div", "draw-body");
+      const calc = el("div", "calc");
+      const row = (cap, node) => {
+        calc.appendChild(el("span", "cap", cap));
+        calc.appendChild(node);
+      };
+      row("sha-256", el("span", "val", step.digest));
+
+      const col = removedCount(a, step)
+        ? poolLabel(a.attempt, i, steps.length)
+        : "All participants";
+      const f = el("span", "val plain");
+      f.appendChild(document.createTextNode("that hash as a number mod "));
+      f.appendChild(el("b", null, step.pool_size));
+      f.appendChild(document.createTextNode(" = "));
+      f.appendChild(el("b", null, step.index));
+      f.appendChild(document.createTextNode("   →  row "));
+      f.appendChild(el("b", null, step.index));
+      f.appendChild(document.createTextNode(" of the "));
+      f.appendChild(el("b", null, col));
+      f.appendChild(document.createTextNode(" pool above"));
+      row("index", f);
+      body.appendChild(calc);
+
+      box.appendChild(body);
+      sec.appendChild(box);
+    });
+    return sec;
+  }
+
+  function renderSealed(a) {
+    const sec = el("div", "section");
+    sec.appendChild(el("div", "section-label", "Sealed — awaiting the round"));
+    const dl = el("dl", "kv");
+    kvRow(dl, "Status", "Entries are closed and the list is sealed. The committed drand round has not been read yet, so no winner exists.");
+    kvRow(dl, "Entrant list", "Revealed when the draw resolves.", "muted",
+      "Only the hash is published now. The full list appears here alongside the winner.");
+    sec.appendChild(dl);
+    return sec;
+  }
+
+  function renderAttempt(a) {
+    const box = el("div", "attempt");
+    const head = el("div", "attempt-head");
+    const left = el("div");
+    const winners = (a.winners || []).length;
+    left.appendChild(el("div", "attempt-title",
+      a.attempt === 0
+        ? (winners > 1 ? `Giveaway draw · ${winners} winners` : "Giveaway winner")
+        : `Reroll ${a.attempt}`));
+    left.appendChild(el("div", "attempt-sub", `drand round ${a.round}`));
+    head.appendChild(left);
+
+    const state = el("span", "verdict " + (a.randomness ? "pass" : "pending"),
+      a.randomness ? "Drawn" : "Sealed");
+    head.appendChild(state);
+    box.appendChild(head);
+
+    box.appendChild(renderCommitment(a));
+    if (!a.randomness) {
+      box.appendChild(renderSealed(a));
+      return box;
+    }
+    box.appendChild(renderBeacon(a));
+    box.appendChild(renderDraws(a));
+    return box;
+  }
+
+  function renderHowItWorks() {
+    const sec = el("div");
+    const lede = el("p", "lede");
+    lede.appendChild(document.createTextNode("A giveaway is only fair if you "));
+    lede.appendChild(el("strong", null, "don't have to take our word for it"));
+    lede.appendChild(document.createTextNode(
+      ". Here is the whole thing in four steps, and why we couldn't rig it even if we wanted to."));
+    sec.appendChild(lede);
+
+    const flow = el("div", "flow");
+    [
+      ["1", "Entries close", "The moment the timer hits zero the button stops working. Everyone who "
+        + "entered is frozen into a list, sorted, and nobody can be added or removed after this point.",
+        "at the end time"],
+      ["2", "We seal it in public", "We immediately post a message in Discord with a fingerprint of that "
+        + "list and the number of a drand round that has not happened yet. Discord stamps the time, so we "
+        + "cannot backdate it.", "same second"],
+      ["3", "The number arrives", "drand publishes that round. It is a public service run by a group of "
+        + "independent organisations, producing a new unpredictable number every three seconds. Each round "
+        + "has exactly one possible value.", "3–5 seconds later"],
+      ["4", "The winner falls out", "We combine that number with the frozen list and do plain arithmetic. "
+        + "No choices, no discretion — anyone doing the same sums lands on the same person.",
+        "immediately after"],
+    ].forEach(([n, title, body, when]) => {
+      const node = el("div", "node");
+      node.appendChild(el("span", "num", n));
+      node.appendChild(el("h4", null, title));
+      node.appendChild(el("p", null, body));
+      node.appendChild(el("span", "when", when));
+      flow.appendChild(node);
+    });
+    sec.appendChild(flow);
+
+    const why = el("div", "why");
+    [
+      ["“Couldn't you swap in a friend once you saw the number?”",
+       "No. The fingerprint of the entrant list was public before the number existed. Add someone, remove "
+       + "someone, or change a single digit, and the fingerprint no longer matches the one already posted "
+       + "in Discord. ", "Everyone would see the mismatch."],
+      ["“Couldn't you just wait for a number that suits you?”",
+       "No. We named the round before it existed, and it is the only round we are allowed to use. drand "
+       + "rounds cannot be re-run or nudged — each has exactly one valid value, produced jointly by many "
+       + "organisations. ", "There is nothing to shop around for."],
+    ].forEach(([q, body, punch]) => {
+      const card = el("div", "wcard");
+      card.appendChild(el("h4", null, q));
+      const p = el("p", null, body);
+      p.appendChild(el("strong", null, punch));
+      card.appendChild(p);
+      why.appendChild(card);
+    });
+    sec.appendChild(why);
+
+    sec.appendChild(el("p", "hint",
+      "The few seconds between step 2 and step 3 are what make this work. In that window the world can "
+      + "already see who entered, but nobody — us included — can see the number that decides it. Every "
+      + "reroll repeats the same four steps with its own later round, for the same reason."));
+    return sec;
+  }
+
+  function renderStats() {
+    const row = document.getElementById("statsRow");
+    const first = DATA.attempts[0];
+    const pill = (label, value) => {
+      const p = el("div", "stat-pill");
+      p.appendChild(el("span", "label", label));
+      p.appendChild(el("span", "value", value));
+      row.appendChild(p);
+    };
+    if (!first) return;
+    pill("Entrants", first.entrantCount);
+    pill("Winners", first.winnersNeeded);
+    pill("Rerolls", DATA.attempts.length - 1);
+    pill("Round", first.round);
+  }
+
+  function render() {
+    document.getElementById("pageTitle").textContent = DATA.prize || "Giveaway";
+    if (DATA.messageId) {
+      document.getElementById("eyebrow").textContent = `Provably Fair · Giveaway ${DATA.messageId}`;
+      document.title = `Provably Fair · ${DATA.prize || DATA.messageId}`;
+    }
+
+    const host = document.getElementById("attempts");
+    if (!DATA.found || !DATA.attempts.length) {
+      const empty = el("div", "empty-state");
+      empty.appendChild(el("h2", null, PREVIEW ? "Preview" : "Nothing to verify yet"));
+      empty.appendChild(el("p", null, PREVIEW
+        ? "This page renders with live data when served by the bot."
+        : "This giveaway has not been sealed yet, or the ID does not match any giveaway."));
+      host.appendChild(empty);
+      return;
+    }
+
+    renderStats();
+    const people = renderParticipantsOnce();
+    if (people) host.appendChild(people);
+    DATA.attempts.forEach((a) => host.appendChild(renderAttempt(a)));
+    const code = renderCode();
+    if (code) host.appendChild(code);
+  }
+
+  render();
+  document.getElementById("howItWorks").appendChild(
+    disclose("How this works", "plain english", renderHowItWorks()));
+  requestAnimationFrame(() => document.body.classList.add("ready"));
+</script>
+</body>
+</html>
